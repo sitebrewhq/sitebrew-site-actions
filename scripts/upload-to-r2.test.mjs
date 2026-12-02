@@ -87,11 +87,19 @@ test("upload sends exactly the workflow marker bytes", async () => {
 
 test("contentTypeFor matches sitebrew-worker's guessType for common extensions", () => {
   assert.equal(contentTypeFor("index.html"), "text/html; charset=utf-8");
+  assert.equal(contentTypeFor("style.css"), "text/css; charset=utf-8");
   assert.equal(contentTypeFor("style.CSS"), "text/css; charset=utf-8");
   assert.equal(contentTypeFor("app.js"), "text/javascript; charset=utf-8");
   assert.equal(contentTypeFor("favicon.ico"), "image/x-icon");
   assert.equal(contentTypeFor("no-extension"), "application/octet-stream");
+  assert.equal(contentTypeFor("file.unknown"), "application/octet-stream");
 });
+
+for (const path of ["index.htm", "index.php", "index.asp", "index.aspx", "INDEX.HTM", "INDEX.PHP", "INDEX.ASP", "INDEX.ASPX"]) {
+  test(`contentTypeFor treats ${path} as HTML`, () => {
+    assert.equal(contentTypeFor(path), "text/html; charset=utf-8");
+  });
+}
 
 test("listFiles walks nested directories and sorts the result", async () => {
   const { mkdtemp, mkdir, writeFile, rm } = await import("node:fs/promises");

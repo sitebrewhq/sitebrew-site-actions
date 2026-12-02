@@ -53,6 +53,10 @@ export async function writeBuildMarker(directory, marker) {
 /** `sitebrew-worker`'s own `guessType` (`src/index.js`) — kept identical on purpose. */
 const CONTENT_TYPES = {
   ".html": "text/html; charset=utf-8",
+  ".htm": "text/html; charset=utf-8",
+  ".php": "text/html; charset=utf-8",
+  ".asp": "text/html; charset=utf-8",
+  ".aspx": "text/html; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
   ".json": "application/json",
