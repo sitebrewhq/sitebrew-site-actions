@@ -28,6 +28,7 @@ test("pushRawCanary creates the raw branch from canary/promote, swaps in the fix
     git(["commit", "-q", "-m", "seed"], { cwd: clone });
     git(["remote", "add", "origin", bare], { cwd: clone });
     git(["push", "-q", "origin", "canary/promote"], { cwd: clone });
+    git(["push", "-q", "origin", "canary/promote:main"], { cwd: clone });
 
     const sha1 = pushRawCanary({ dir: clone, fixtureDir, candidateSha: "aaa" });
     assert.equal(git(["rev-parse", "canary/promote-raw"], { cwd: bare }), sha1);
@@ -49,6 +50,60 @@ test("pushRawCanary creates the raw branch from canary/promote, swaps in the fix
   } finally {
     await rm(clone, { recursive: true, force: true });
     await rm(bare, { recursive: true, force: true });
+  }
+});
+
+test("pushRawCanary: extra static/.gitkeep on main does not leak into the merge tree", async () => {
+  const bare = await mkdtemp(join(tmpdir(), "bare-"));
+  const clone = await mkdtemp(join(tmpdir(), "clone-"));
+  try {
+    git(["init", "-q", "--bare", "-b", "main", bare]);
+    git(["init", "-q", "-b", "canary/promote", clone]);
+    git(["config", "user.email", "t@example.com"], { cwd: clone });
+    git(["config", "user.name", "t"], { cwd: clone });
+    await mkdir(join(clone, ".github/workflows"), { recursive: true });
+    await writeFile(join(clone, ".github/workflows/build.yml"), "uses: x/build.yml@candidate\n");
+    git(["add", "-A"], { cwd: clone });
+    git(["commit", "-q", "-m", "seed"], { cwd: clone });
+    git(["remote", "add", "origin", bare], { cwd: clone });
+    git(["push", "-q", "origin", "canary/promote"], { cwd: clone });
+    // main moves on after the merge base and adds static/.gitkeep
+    git(["checkout", "-q", "-b", "main"], { cwd: clone });
+    await mkdir(join(clone, "static"), { recursive: true });
+    await writeFile(join(clone, "static/.gitkeep"), "");
+    git(["add", "-A"], { cwd: clone });
+    git(["commit", "-q", "-m", "ship empty static"], { cwd: clone });
+    git(["push", "-q", "origin", "main"], { cwd: clone });
+    git(["checkout", "-q", "canary/promote"], { cwd: clone });
+
+    const sha = pushRawCanary({ dir: clone, fixtureDir, candidateSha: "ccc" });
+    const tree = git(["merge-tree", "--write-tree", "origin/main", sha], { cwd: clone }).split("\n")[0];
+    const files = git(["ls-tree", "-r", "--name-only", tree, "--", "static"], { cwd: clone }).split("\n").sort();
+    assert.deepEqual(files, ["static/assets/blob.bin", "static/favicon.ico", "static/index.html"]);
+  } finally {
+    await rm(clone, { recursive: true, force: true });
+    await rm(bare, { recursive: true, force: true });
+  }
+});
+
+test("assertMergeTreeMatchesFixture names extra paths", async () => {
+  const { assertMergeTreeMatchesFixture } = await import("./promote-raw-canary.mjs");
+  const dir = await mkdtemp(join(tmpdir(), "mt-"));
+  try {
+    git(["init", "-q", "-b", "main", dir]);
+    git(["config", "user.email", "t@example.com"], { cwd: dir });
+    git(["config", "user.name", "t"], { cwd: dir });
+    await writeFile(join(dir, "x"), "x");
+    git(["add", "-A"], { cwd: dir });
+    git(["commit", "-q", "-m", "a"], { cwd: dir });
+    git(["checkout", "-q", "-b", "b"], { cwd: dir });
+    await mkdir(join(dir, "static"));
+    await writeFile(join(dir, "static/.gitkeep"), "");
+    git(["add", "-A"], { cwd: dir });
+    git(["commit", "-q", "-m", "b"], { cwd: dir });
+    assert.throws(() => assertMergeTreeMatchesFixture({ dir, fixtureDir, branch: "b", mainRef: "main" }), /extra paths \[static\/\.gitkeep\].*missing paths/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
 });
 
