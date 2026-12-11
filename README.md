@@ -276,10 +276,33 @@ uploading the final deletion list for SHA-256 verification.
 
 ### Raw static mode (native imports)
 
-A site repo that commits `.sitebrew/raw-static.json` (written by the platform
-for native imports) is published from `static/` byte-for-byte: no Hugo, no
-minify, no `npm ci`. If `.sitebrew/source-manifest.json` is present, the
-uploader sets each file's `Content-Type` from `items[].mime` and fails the job
-unless each listed file's `bytes` and `sha256` match; files not listed use the
-extension mapping. The PR-close cleanup list is derived from the same tree.
-Sites without the marker are unchanged.
+**Marker contract (defined here; sitebrew-platform#977 must match it).** A
+site repo selects raw mode by committing `.sitebrew/raw-static.json` containing
+exactly the JSON object `{"version":1,"mode":"raw-static"}` (key order and
+whitespace are free; no other keys). Absent marker → Hugo, unchanged. A present
+marker that is a symlink (or under a symlinked `.sitebrew`), not a regular
+file, invalid JSON, or has an unknown `version`/`mode` or extra keys **fails
+the job**; it never falls back to Hugo.
+
+In raw mode `static/` is published byte-for-byte: no Hugo, no minify, no
+`npm ci`/`npm run`. `static/` must exist, contain no symlinks and no `.sitebrew`.
+
+If `.sitebrew/source-manifest.json` is present, the uploader sets each file's
+`Content-Type` from `items[].mime` and fails the job, before any upload,
+unless each listed file's `bytes` and `sha256` match. The manifest is the
+inventory: the published files (except the platform's own `.sitebrew/*`) must
+equal the listed paths exactly; an unlisted file fails the job. Without a
+manifest the extension mapping applies.
+
+The internal manifest (source origin, full inventory) is verified but **not
+uploaded** to R2 and is not in the cleanup list; `/.sitebrew/build.json` is
+published only when the build marker is enabled. The PR-close cleanup list is
+derived from the same raw tree.
+
+**Release status.** `promote.yml` gates `stable` on `raw-gate`, a hermetic
+build+upload of `fixtures/raw-canary` (marker, manifest, `.ico` vendor MIME,
+binary, unminified HTML) checked against the manifest. It does not exercise a
+live R2 deploy/serve: that needs a second canary site repo (or a platform
+`canary-status` change) and is still outstanding. Aligning the platform's
+`SITE_ACTIONS_WORKFLOW_REFS` with the promoted revision is a separate release
+prerequisite and is not done here.

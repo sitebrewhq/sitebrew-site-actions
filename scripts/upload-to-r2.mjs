@@ -262,6 +262,10 @@ export async function uploadDirectoryToR2({
   let manifest = null;
   if (rawStatic && files.includes(SOURCE_MANIFEST)) {
     manifest = parseSourceManifest(await readFile(join(directory, SOURCE_MANIFEST)));
+    // The manifest is the inventory: every published file except the
+    // platform's own `.sitebrew/*` must be listed.
+    const unlisted = files.filter((f) => !f.startsWith(".sitebrew/") && !manifest.has(f));
+    if (unlisted.length) throw new Error(`files not listed in the source manifest: ${unlisted.join(", ")}`);
     for (const [path, item] of manifest) {
       if (!files.includes(path)) throw new Error(`source manifest lists ${path} but it is missing from the site`);
       const data = await readFile(join(directory, path));
@@ -270,7 +274,10 @@ export async function uploadDirectoryToR2({
     }
   }
 
-  await runWithConcurrency(files, UPLOAD_CONCURRENCY, async (path) => {
+  // Raw mode: the internal manifest (source origin + full inventory) is only
+  // verified, never published.
+  const toUpload = rawStatic ? files.filter((f) => f !== SOURCE_MANIFEST) : files;
+  await runWithConcurrency(toUpload, UPLOAD_CONCURRENCY, async (path) => {
     const body = await readFile(join(directory, path));
     if (manifest?.has(path) && (body.length !== manifest.get(path).bytes || hexHash(body) !== manifest.get(path).sha256)) {
       throw new Error(`${path}: changed after manifest verification`);
@@ -296,7 +303,7 @@ export async function uploadDirectoryToR2({
     log(`uploaded ${key}`);
   });
 
-  return { uploaded: files.length };
+  return { uploaded: toUpload.length };
 }
 
 async function main() {

@@ -85,9 +85,28 @@ jobs:
         run: |
           set -euo pipefail
           raw=false
-          # Committed marker the platform writes for native imports. Regular
-          # file only: a symlink must never select the mode.
-          if [ -f .sitebrew/raw-static.json ] && [ ! -L .sitebrew/raw-static.json ]; then
+          # Versioned marker the platform writes for native imports (contract
+          # in README, "Raw static mode"): exactly {"version":1,"mode":"raw-static"}.
+          # Absent -> Hugo. Present but a symlink / not a regular file / invalid
+          # JSON / unknown version or mode / extra keys -> the job FAILS; it
+          # never silently falls back to Hugo.
+          marker=.sitebrew/raw-static.json
+          if [ -L .sitebrew ] || [ -L "${marker}" ]; then
+            echo "::error::.sitebrew and ${marker} must not be symlinks"
+            exit 1
+          fi
+          if [ -e "${marker}" ]; then
+            [ -f "${marker}" ] || { echo "::error::${marker} is not a regular file"; exit 1; }
+            node -e '
+              let d;
+              try { d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); }
+              catch { console.error("::error::raw-static marker is not valid JSON"); process.exit(1); }
+              const keys = d && typeof d === "object" && !Array.isArray(d) ? Object.keys(d).sort().join() : "";
+              if (keys !== "mode,version" || d.version !== 1 || d.mode !== "raw-static") {
+                console.error("::error::raw-static marker must be exactly {\"version\":1,\"mode\":\"raw-static\"}");
+                process.exit(1);
+              }
+            ' "${marker}"
             raw=true
           fi
           echo "raw=${raw}" >> "$GITHUB_OUTPUT"
@@ -125,6 +144,10 @@ jobs:
           [ -d static ] && [ ! -L static ] || { echo "::error::raw static mode needs a static/ directory"; exit 1; }
           if [ -n "$(find static -type l -print -quit)" ]; then
             echo "::error::static/ must not contain symlinks in raw static mode"
+            exit 1
+          fi
+          if [ -e static/.sitebrew ]; then
+            echo "::error::static/ must not contain .sitebrew in raw static mode"
             exit 1
           fi
           rm -rf public
@@ -464,9 +487,28 @@ jobs:
         run: |
           set -euo pipefail
           raw=false
-          # Committed marker the platform writes for native imports. Regular
-          # file only: a symlink must never select the mode.
-          if [ -f .sitebrew/raw-static.json ] && [ ! -L .sitebrew/raw-static.json ]; then
+          # Versioned marker the platform writes for native imports (contract
+          # in README, "Raw static mode"): exactly {"version":1,"mode":"raw-static"}.
+          # Absent -> Hugo. Present but a symlink / not a regular file / invalid
+          # JSON / unknown version or mode / extra keys -> the job FAILS; it
+          # never silently falls back to Hugo.
+          marker=.sitebrew/raw-static.json
+          if [ -L .sitebrew ] || [ -L "${marker}" ]; then
+            echo "::error::.sitebrew and ${marker} must not be symlinks"
+            exit 1
+          fi
+          if [ -e "${marker}" ]; then
+            [ -f "${marker}" ] || { echo "::error::${marker} is not a regular file"; exit 1; }
+            node -e '
+              let d;
+              try { d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); }
+              catch { console.error("::error::raw-static marker is not valid JSON"); process.exit(1); }
+              const keys = d && typeof d === "object" && !Array.isArray(d) ? Object.keys(d).sort().join() : "";
+              if (keys !== "mode,version" || d.version !== 1 || d.mode !== "raw-static") {
+                console.error("::error::raw-static marker must be exactly {\"version\":1,\"mode\":\"raw-static\"}");
+                process.exit(1);
+              }
+            ' "${marker}"
             raw=true
           fi
           echo "raw=${raw}" >> "$GITHUB_OUTPUT"
@@ -494,13 +536,15 @@ jobs:
             echo "::error::static/ must not contain symlinks in raw static mode"
             exit 1
           fi
+          if [ -e static/.sitebrew ]; then
+            echo "::error::static/ must not contain .sitebrew in raw static mode"
+            exit 1
+          fi
           rm -rf public
           mkdir public
           cp -R static/. public/
-          if [ -f .sitebrew/source-manifest.json ] && [ ! -L .sitebrew/source-manifest.json ]; then
-            mkdir -p public/.sitebrew
-            cp .sitebrew/source-manifest.json public/.sitebrew/source-manifest.json
-          fi
+          # No manifest copy here: cleanup only needs the published key set, and
+          # the internal manifest is never uploaded.
       # Handed to `cleanup` as an artifact, not through `actions/cache` the
       # way `build` → `deploy` is: on a `pull_request: closed` event the
       # runner's cache is read-only (`Cache mode: read` in the job log — the

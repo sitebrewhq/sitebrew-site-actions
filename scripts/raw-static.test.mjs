@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { uploadDirectoryToR2 } from "./upload-to-r2.mjs";
+import { runRawCanary } from "./raw-canary-check.mjs";
 
 const sha = (b) => createHash("sha256").update(b).digest("hex");
 const workflow = readFileSync(new URL("../.github/workflows/build.yml", import.meta.url), "utf8");
@@ -32,7 +33,7 @@ describe("raw static workflow mode", () => {
     try {
       mkdirSync(join(dir, ".sitebrew"));
       mkdirSync(join(dir, "static"));
-      if (marker) writeFileSync(join(dir, ".sitebrew", "raw-static.json"), "{}");
+      if (marker) writeFileSync(join(dir, ".sitebrew", "raw-static.json"), '{"version":1,"mode":"raw-static"}');
       return fn(dir);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }
@@ -47,6 +48,48 @@ describe("raw static workflow mode", () => {
         assert.equal(readFileSync(out, "utf8").trim(), `raw=${marker}`);
       }, { marker });
     }
+  });
+
+  test("invalid markers fail the job instead of falling back to Hugo", () => {
+    const bad = ["{}", "not json", "[]", "null", '{"version":2,"mode":"raw-static"}', '{"version":1,"mode":"other"}', '{"version":"1","mode":"raw-static"}', '{"version":1,"mode":"raw-static","x":1}'];
+    for (const jobName of ["build", "cleanup-build"]) for (const content of bad) {
+      withRepo((dir) => {
+        writeFileSync(join(dir, ".sitebrew", "raw-static.json"), content);
+        const out = join(dir, "out");
+        const r = sh(script(step(job(jobName), "Detect raw static mode")), dir, out);
+        assert.notEqual(r.status, 0, `${jobName}: ${content}`);
+        assert.ok(!existsSync(out) || !/raw=/.test(readFileSync(out, "utf8")));
+      });
+    }
+  });
+  test("symlinked marker or .sitebrew fails", () => {
+    withRepo((dir) => {
+      writeFileSync(join(dir, "real.json"), '{"version":1,"mode":"raw-static"}');
+      rmSync(join(dir, ".sitebrew", "raw-static.json"));
+      symlinkSync(join(dir, "real.json"), join(dir, ".sitebrew", "raw-static.json"));
+      assert.notEqual(sh(script(step(job("build"), "Detect raw static mode")), dir, join(dir, "out")).status, 0);
+    });
+    withRepo((dir) => {
+      mkdirSync(join(dir, "elsewhere"));
+      writeFileSync(join(dir, "elsewhere", "raw-static.json"), '{"version":1,"mode":"raw-static"}');
+      rmSync(join(dir, ".sitebrew"), { recursive: true });
+      symlinkSync(join(dir, "elsewhere"), join(dir, ".sitebrew"));
+      assert.notEqual(sh(script(step(job("build"), "Detect raw static mode")), dir, join(dir, "out")).status, 0);
+    });
+  });
+  test("staging rejects static/.sitebrew", () => {
+    withRepo((dir) => {
+      mkdirSync(join(dir, "static", ".sitebrew"));
+      assert.notEqual(sh(script(step(job("build"), "Stage raw static tree")), dir, join(dir, "o")).status, 0);
+    });
+  });
+  test("promote gates stable on the raw canary", () => {
+    const promote = readFileSync(new URL("../.github/workflows/promote.yml", import.meta.url), "utf8");
+    assert.match(promote, /raw-gate:[\s\S]*node scripts\/raw-canary-check\.mjs/);
+    assert.match(promote, /\n  promote:\n    needs: raw-gate\n/);
+  });
+  test("synthetic raw site: served bytes and content-type equal the manifest", async () => {
+    assert.equal(await runRawCanary(), 3);
   });
 
   test("staging copies static/ byte-for-byte and adds the manifest", () => {
@@ -86,7 +129,7 @@ describe("raw static workflow mode", () => {
       r = spawnSync("bash", ["-e", "-o", "pipefail", "-c", script(step(j, "Emit build file list"))], {
         cwd: dir, env: { ...process.env, RUNNER_TEMP: temp, GITHUB_OUTPUT: join(dir, "o2") }, encoding: "utf8" });
       assert.equal(r.status, 0, r.stderr);
-      assert.equal(readFileSync(join(temp, "cleanup-files.txt"), "utf8"), ".sitebrew/source-manifest.json\nindex.html\n");
+      assert.equal(readFileSync(join(temp, "cleanup-files.txt"), "utf8"), "index.html\n");
     });
   });
 });
@@ -100,7 +143,6 @@ describe("uploader manifest", () => {
       mkdirSync(join(dir, ".sitebrew"));
       writeFileSync(join(dir, "favicon.ico"), ico);
       writeFileSync(join(dir, "index.html"), html);
-      writeFileSync(join(dir, "other.xyz"), "z");
       for (const [k, v] of Object.entries(files)) writeFileSync(join(dir, k), v);
       if (manifest) writeFileSync(join(dir, ".sitebrew", "source-manifest.json"), JSON.stringify({ items }));
       const types = {}; let puts = 0;
@@ -117,15 +159,23 @@ describe("uploader manifest", () => {
     { path: "index.html", mime: "text/html", bytes: html.length, sha256: sha(html) },
   ];
 
-  test("manifest mime wins; unlisted files use extension mapping", async () => {
+  test("manifest mime wins", async () => {
     const t = await run({ items: good() });
     assert.equal(t["favicon.ico"], "image/vnd.microsoft.icon");
     assert.equal(t["index.html"], "text/html");
-    assert.equal(t["other.xyz"], "application/octet-stream");
   });
   test("without a manifest the extension mapping applies", async () => {
-    const t = await run({ manifest: false });
+    const t = await run({ manifest: false, files: { "other.xyz": "z" } });
+    assert.equal(t["other.xyz"], "application/octet-stream");
     assert.equal(t["favicon.ico"], "image/x-icon");
+  });
+  test("raw mode does not publish the internal manifest", async () => {
+    const t = await run({ items: good() });
+    assert.ok(!(".sitebrew/source-manifest.json" in t));
+  });
+  test("manifest present: unlisted file fails before any upload", async () => {
+    const items = good().slice(0, 1); // index.html unlisted
+    await assert.rejects(run({ items }), (e) => e.puts === 0 && /not listed/.test(e.message));
   });
   test("manifest is ignored outside raw mode", async () => {
     const t = await run({ items: good(), rawStatic: false });

@@ -83,7 +83,23 @@ env:
   CANARY_BRANCH: canary/promote
 
 jobs:
+  # Raw static mode gate (issue #25): runs this commit's own `build.yml` raw
+  # steps and uploader on a synthetic raw site and checks served bytes +
+  # Content-Type against its manifest. `promote` needs it, so `stable` never
+  # advances past a broken raw path. It is hermetic (no R2); a live raw canary
+  # site is a separate prerequisite — see README "Raw static mode".
+  raw-gate:
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.2
+      - name: Verify synthetic raw site
+        run: node scripts/raw-canary-check.mjs
+
   promote:
+    needs: raw-gate
     runs-on: blacksmith-2vcpu-ubuntu-2404
     permissions:
       # To force-move this repository's own `stable` tag on success, with
