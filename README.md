@@ -273,3 +273,50 @@ before and during upload. Site build processes run in a separate job and cannot
 rewrite the marker on the deploy runner.
 PR-close cleanup includes the marker key when enabled, before hashing and
 uploading the final deletion list for SHA-256 verification.
+
+### Raw static mode (native imports)
+
+**Marker contract (defined here; sitebrew-platform#977 must match it).** A
+site repo selects raw mode by committing `.sitebrew/raw-static.json` containing
+exactly the JSON object `{"version":1,"mode":"raw-static"}` (key order and
+whitespace are free; no other keys). Absent marker → Hugo, unchanged. A present
+marker that is a symlink (or under a symlinked `.sitebrew`), not a regular
+file, invalid JSON, or has an unknown `version`/`mode` or extra keys **fails
+the job**; it never falls back to Hugo.
+
+In raw mode `static/` is published byte-for-byte: no Hugo, no minify, no
+`npm ci`/`npm run`. `static/` must exist, contain no symlinks and no `.sitebrew`.
+
+If `.sitebrew/source-manifest.json` is present, the uploader sets each file's
+`Content-Type` from `items[].mime` and fails the job, before any upload,
+unless each listed file's `bytes` and `sha256` match. The manifest is the
+inventory: the published files (except the platform's own `.sitebrew/*`) must
+equal the listed paths exactly; an unlisted file fails the job. Without a
+manifest the extension mapping applies.
+
+The internal manifest (source origin, full inventory) is verified but **not
+uploaded** to R2 and is not in the cleanup list; `/.sitebrew/build.json` is
+published only when the build marker is enabled. The PR-close cleanup list is
+derived from the same raw tree.
+
+**Release status.** `promote.yml` gates `stable` on two things:
+
+1. `raw-gate`, a fast hermetic pre-check (`scripts/raw-canary-check.mjs`) of
+   `fixtures/raw-canary` (marker, manifest, `.ico` vendor MIME, binary,
+   unminified HTML). It performs no real build, deploy or HTTP fetch.
+2. A real raw canary: after `candidate` moves, `scripts/promote-raw-canary.mjs`
+   pushes the fixture plus a marker commit to `sitebrew-canary-site`'s standing
+   `canary/promote-raw` branch (created from `canary/promote`, so it inherits
+   the permanent `build.yml@candidate` caller; no `.github/workflows` edit, no
+   `workflows` permission). Its standing PR is never merged. `promote.yml` waits
+   via `/canary-status` for **both** exact SHAs, then
+   `scripts/verify-raw-preview.mjs` fetches every manifest path from the PR
+   preview host (`staging-pr-<N>-<segment>.sitebrew.site`) and requires
+   SHA-256 and `Content-Type` to equal the manifest. Only then does `stable` move.
+
+Remaining one-time prerequisites (not verifiable from this repo): the repo
+variable `RAW_CANARY_SEGMENT` (the canary site's preview-host segment) must be
+set, or the verify step fails and `stable` stays put; and the minted
+`/canary-token` must be able to create `canary/promote-raw` and open its PR on
+first run (first run is the proof; if GitHub rejects the push, create the
+branch/PR once by hand). Existing `@stable` callers' OIDC trust is unchanged.

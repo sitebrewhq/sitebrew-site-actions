@@ -1,0 +1,22 @@
+{
+  "items": [
+    {
+      "path": "favicon.ico",
+      "mime": "image/vnd.microsoft.icon",
+      "bytes": 11,
+      "sha256": "4d212a5d3c73c54e936a2c3bd29240086a2463c449c8ed872d9f90a2c9a1715c"
+    },
+    {
+      "path": "index.html",
+      "mime": "text/html;charset=UTF-8",
+      "bytes": 127,
+      "sha256": "3568af908097842e29cb9bde77d4f62be8d8b6f3bd94cba11334f7e290569b35"
+    },
+    {
+      "path": "assets/blob.bin",
+      "mime": "application/x-sitebrew-canary",
+      "bytes": 9,
+      "sha256": "8940e786e4ada397523ce5f889be3a278fa73f83866c11dc263957a982264c17"
+    }
+  ]
+}

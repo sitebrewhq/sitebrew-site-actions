@@ -81,9 +81,26 @@ env:
   CANARY_REPO: sitebrewhq/sitebrew-canary-site
   CANARY_DIR: canary
   CANARY_BRANCH: canary/promote
+  RAW_CANARY_BRANCH: canary/promote-raw
 
 jobs:
+  # Raw static mode gate (issue #25): runs this commit's own `build.yml` raw
+  # steps and uploader on a synthetic raw site and checks served bytes +
+  # Content-Type against its manifest. `promote` needs it, so `stable` never
+  # advances past a broken raw path. It is a fast hermetic pre-check only (no
+  # R2, no HTTP); the real build+deploy+serve check is the raw canary PR below.
+  raw-gate:
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.2
+      - name: Verify synthetic raw site
+        run: node scripts/raw-canary-check.mjs
+
   promote:
+    needs: raw-gate
     runs-on: blacksmith-2vcpu-ubuntu-2404
     permissions:
       # To force-move this repository's own `stable` tag on success, with
@@ -132,6 +149,8 @@ jobs:
           ref: ${{ env.CANARY_BRANCH }}
           token: ${{ steps.mint.outputs.token }}
           path: ${{ env.CANARY_DIR }}
+          # Full history so the raw branch can be created from / fast-forwarded.
+          fetch-depth: 0
 
       - name: Point candidate at this commit and trigger a canary rebuild
         id: candidate
@@ -159,6 +178,31 @@ jobs:
               --body "Pushed to by sitebrew-site-actions' promote.yml on every push to its main — never merge this. It validates one candidate commit before that commit becomes @stable for every live site."
           fi
 
+      # Raw static canary (issue #25): a second standing branch/PR, created
+      # from `canary/promote` so it inherits its permanent `build.yml@candidate`
+      # caller (no `workflows` permission). Carries fixtures/raw-canary; never
+      # merged. Built by the same real reusable workflow as the Hugo canary.
+      - name: Push the raw canary branch
+        id: raw_candidate
+        env:
+          CANDIDATE_SHA: ${{ github.sha }}
+        run: node scripts/promote-raw-canary.mjs
+
+      - name: Open the standing raw canary PR if it isn't already open
+        id: raw_pr
+        env:
+          GH_TOKEN: ${{ steps.mint.outputs.token }}
+        run: |
+          set -euo pipefail
+          existing=$(gh pr list --repo "${CANARY_REPO}" --head "${RAW_CANARY_BRANCH}" --base main --state open --json number --jq '.[0].number // empty')
+          if [ -z "${existing}" ]; then
+            gh pr create --repo "${CANARY_REPO}" --head "${RAW_CANARY_BRANCH}" --base main \
+              --title "canary: raw static promotion smoke test (standing)" \
+              --body "Pushed to by sitebrew-site-actions' promote.yml on every push to its main — never merge this. It validates raw static publish mode (issue #25) before a commit becomes @stable."
+            existing=$(gh pr list --repo "${CANARY_REPO}" --head "${RAW_CANARY_BRANCH}" --base main --state open --json number --jq '.[0].number')
+          fi
+          echo "number=${existing}" >> "$GITHUB_OUTPUT"
+
       # `steps.candidate.outputs.sha` is this run's OWN pushed commit on the
       # CANARY repo, not `github.sha` (which names a commit in THIS repo) —
       # polling anything else, including "the PR's current head", is
@@ -177,8 +221,27 @@ jobs:
           CANDIDATE_SHA: ${{ steps.candidate.outputs.sha }}
         run: node scripts/wait-for-canary-run.mjs
 
+      - name: Wait for the raw canary's own workflow run
+        id: wait_raw
+        env:
+          CANDIDATE_SHA: ${{ steps.raw_candidate.outputs.sha }}
+        run: node scripts/wait-for-canary-run.mjs
+
+      # Fetch every manifest path from the real raw PR preview host and
+      # require SHA-256 and Content-Type to equal the manifest. Needs the
+      # repo variable RAW_CANARY_SEGMENT (the canary site's preview host
+      # segment in `staging-pr-<N>-<segment>.sitebrew.site`) — a one-time
+      # maintainer setting; unset => this step fails and `stable` stays put.
+      - name: Verify served raw canary bytes and content-type
+        id: verify_raw
+        if: steps.wait_raw.outputs.conclusion == 'success'
+        env:
+          RAW_PREVIEW_PR: ${{ steps.raw_pr.outputs.number }}
+          RAW_CANARY_SEGMENT: ${{ vars.RAW_CANARY_SEGMENT }}
+        run: node scripts/verify-raw-preview.mjs
+
       - name: Promote stable
-        if: steps.wait.outputs.conclusion == 'success'
+        if: steps.wait.outputs.conclusion == 'success' && steps.wait_raw.outputs.conclusion == 'success' && steps.verify_raw.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -187,7 +250,7 @@ jobs:
           echo "Promoted stable -> ${{ github.sha }}"
 
       - name: Fail loudly if the candidate did not pass
-        if: steps.wait.outputs.conclusion != 'success'
+        if: steps.wait.outputs.conclusion != 'success' || steps.wait_raw.outputs.conclusion != 'success' || steps.verify_raw.outcome != 'success'
         run: |
-          echo "::error::Candidate ${{ github.sha }} (canary commit ${{ steps.candidate.outputs.sha }}) did not clear the canary check — stable stays where it was. Conclusion: ${{ steps.wait.outputs.conclusion }}. The fallback is the same as before this workflow existed: repin the affected site repo(s) by hand."
+          echo "::error::Candidate ${{ github.sha }} (canary commit ${{ steps.candidate.outputs.sha }}) did not clear the canary check — stable stays where it was. Conclusion: hugo=${{ steps.wait.outputs.conclusion }} raw=${{ steps.wait_raw.outputs.conclusion }} raw-serve=${{ steps.verify_raw.outcome }}. The fallback is the same as before this workflow existed: repin the affected site repo(s) by hand."
           exit 1
