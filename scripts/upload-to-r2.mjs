@@ -76,6 +76,35 @@ export function contentTypeFor(path) {
   return CONTENT_TYPES[extname(path).toLowerCase()] ?? "application/octet-stream";
 }
 
+const SOURCE_MANIFEST = ".sitebrew/source-manifest.json";
+
+/**
+ * Parse and validate `.sitebrew/source-manifest.json` (items[].path/mime/bytes/sha256).
+ * Returns a Map of relative path -> item. Throws on any malformed entry.
+ */
+export function parseSourceManifest(raw) {
+  let doc;
+  try {
+    doc = JSON.parse(raw.toString("utf8"));
+  } catch {
+    throw new Error("source manifest is not valid JSON");
+  }
+  if (!doc || !Array.isArray(doc.items)) throw new Error("source manifest has no items array");
+  const items = new Map();
+  for (const item of doc.items) {
+    const { path, mime, bytes, sha256 } = item ?? {};
+    if (typeof path !== "string" || !path || path.startsWith("/") || path.split("/").some((s) => s === ".." || s === "." || s === "")) {
+      throw new Error(`source manifest has an invalid path: ${JSON.stringify(path)}`);
+    }
+    if (typeof mime !== "string" || !mime || /[\r\n]/.test(mime)) throw new Error(`source manifest has an invalid mime for ${path}`);
+    if (!Number.isSafeInteger(bytes) || bytes < 0) throw new Error(`source manifest has an invalid bytes for ${path}`);
+    if (typeof sha256 !== "string" || !/^[0-9a-f]{64}$/i.test(sha256)) throw new Error(`source manifest has an invalid sha256 for ${path}`);
+    if (items.has(path)) throw new Error(`source manifest lists ${path} twice`);
+    items.set(path, { mime, bytes, sha256: sha256.toLowerCase() });
+  }
+  return items;
+}
+
 export async function listFiles(directory) {
   async function walk(dir) {
     const entries = await readdir(dir, { withFileTypes: true });
@@ -215,6 +244,7 @@ export async function uploadDirectoryToR2({
   secretAccessKey,
   sessionToken,
   expectedMarker,
+  rawStatic = false,
   fetchImpl = fetch,
   log = console.log,
 }) {
@@ -227,8 +257,24 @@ export async function uploadDirectoryToR2({
     }
   }
 
+  // Raw static mode: the manifest (when present) fixes each file's MIME and
+  // must match bytes/sha256 exactly; any mismatch fails before upload begins.
+  let manifest = null;
+  if (rawStatic && files.includes(SOURCE_MANIFEST)) {
+    manifest = parseSourceManifest(await readFile(join(directory, SOURCE_MANIFEST)));
+    for (const [path, item] of manifest) {
+      if (!files.includes(path)) throw new Error(`source manifest lists ${path} but it is missing from the site`);
+      const data = await readFile(join(directory, path));
+      if (data.length !== item.bytes) throw new Error(`${path}: expected ${item.bytes} bytes, found ${data.length}`);
+      if (hexHash(data) !== item.sha256) throw new Error(`${path}: sha256 does not match the source manifest`);
+    }
+  }
+
   await runWithConcurrency(files, UPLOAD_CONCURRENCY, async (path) => {
     const body = await readFile(join(directory, path));
+    if (manifest?.has(path) && (body.length !== manifest.get(path).bytes || hexHash(body) !== manifest.get(path).sha256)) {
+      throw new Error(`${path}: changed after manifest verification`);
+    }
     if (path === BUILD_MARKER && expectedMarker && !body.equals(expectedMarker)) {
       throw new Error("build marker changed before upload");
     }
@@ -237,7 +283,7 @@ export async function uploadDirectoryToR2({
     const response = await putObject({
       url,
       body,
-      contentType: contentTypeFor(path),
+      contentType: manifest?.get(path)?.mime ?? contentTypeFor(path),
       accessKeyId,
       secretAccessKey,
       sessionToken,
@@ -262,6 +308,7 @@ async function main() {
     R2_SECRET_ACCESS_KEY,
     R2_SESSION_TOKEN,
     BUILD_MARKER_ENABLED,
+    RAW_STATIC,
     EXPECTED_SOURCE_COMMIT,
     EXPECTED_IMAGE_DIGEST,
     SITE_DIR = "public",
@@ -296,6 +343,7 @@ async function main() {
     secretAccessKey: R2_SECRET_ACCESS_KEY,
     sessionToken: R2_SESSION_TOKEN,
     expectedMarker: marker,
+    rawStatic: RAW_STATIC === "true",
   });
   console.log(`done: ${result.uploaded} file(s) uploaded to ${R2_BUCKET}/${R2_PREFIX}`);
 }

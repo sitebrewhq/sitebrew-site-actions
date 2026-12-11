@@ -75,10 +75,24 @@ jobs:
     runs-on: blacksmith-2vcpu-ubuntu-2404
     permissions:
       contents: read
+    outputs:
+      raw: ${{ steps.mode.outputs.raw }}
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.2
+      - name: Detect raw static mode
+        id: mode
+        run: |
+          set -euo pipefail
+          raw=false
+          # Committed marker the platform writes for native imports. Regular
+          # file only: a symlink must never select the mode.
+          if [ -f .sitebrew/raw-static.json ] && [ ! -L .sitebrew/raw-static.json ]; then
+            raw=true
+          fi
+          echo "raw=${raw}" >> "$GITHUB_OUTPUT"
       - name: Install Hugo
+        if: steps.mode.outputs.raw != 'true'
         uses: peaceiris/actions-hugo@2752ce1d29631191ea3f27c23495fa06139a5b78 # v3.0.0
         with:
           hugo-version: ${{ inputs.hugo-version }}
@@ -96,10 +110,30 @@ jobs:
       # `actions/cache` switch) — a new action here would mean a fleet-wide
       # allowlist rollout for a step most sites never exercise.
       - name: Install npm dependencies (if the site opts in)
-        if: hashFiles('package-lock.json') != ''
+        if: steps.mode.outputs.raw != 'true' && hashFiles('package-lock.json') != ''
         run: npm ci
       - name: Build
+        if: steps.mode.outputs.raw != 'true'
         run: hugo --gc --minify
+      # Raw static mode: `static/` is published byte-for-byte — no Hugo, no
+      # minify, no `npm ci`/`npm run`, no site code runs. The manifest travels
+      # inside `public/.sitebrew/` so the credentialed deploy job can verify it.
+      - name: Stage raw static tree
+        if: steps.mode.outputs.raw == 'true'
+        run: |
+          set -euo pipefail
+          [ -d static ] && [ ! -L static ] || { echo "::error::raw static mode needs a static/ directory"; exit 1; }
+          if [ -n "$(find static -type l -print -quit)" ]; then
+            echo "::error::static/ must not contain symlinks in raw static mode"
+            exit 1
+          fi
+          rm -rf public
+          mkdir public
+          cp -R static/. public/
+          if [ -f .sitebrew/source-manifest.json ] && [ ! -L .sitebrew/source-manifest.json ]; then
+            mkdir -p public/.sitebrew
+            cp .sitebrew/source-manifest.json public/.sitebrew/source-manifest.json
+          fi
       # `actions/cache`, not `actions/upload-artifact`: the org-wide GitHub
       # Actions *artifact storage* quota (distinct from the compute-minute
       # quota Blacksmith above replaces) is a single pool the ~170 site
@@ -311,6 +345,7 @@ jobs:
           R2_ACCESS_KEY_ID: ${{ steps.mint.outputs.accessKeyId }}
           R2_SECRET_ACCESS_KEY: ${{ steps.mint.outputs.secretAccessKey }}
           R2_SESSION_TOKEN: ${{ steps.mint.outputs.sessionToken }}
+          RAW_STATIC: ${{ needs.build.outputs.raw }}
           SITE_DIR: public
         run: node .site-actions/scripts/upload-to-r2.mjs
 
@@ -424,16 +459,48 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.2
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+      - name: Detect raw static mode
+        id: mode
+        run: |
+          set -euo pipefail
+          raw=false
+          # Committed marker the platform writes for native imports. Regular
+          # file only: a symlink must never select the mode.
+          if [ -f .sitebrew/raw-static.json ] && [ ! -L .sitebrew/raw-static.json ]; then
+            raw=true
+          fi
+          echo "raw=${raw}" >> "$GITHUB_OUTPUT"
       - name: Install Hugo
+        if: steps.mode.outputs.raw != 'true'
         uses: peaceiris/actions-hugo@2752ce1d29631191ea3f27c23495fa06139a5b78 # v3.0.0
         with:
           hugo-version: ${{ inputs.hugo-version }}
           extended: true
       - name: Install npm dependencies (if the site opts in)
-        if: hashFiles('package-lock.json') != ''
+        if: steps.mode.outputs.raw != 'true' && hashFiles('package-lock.json') != ''
         run: npm ci
       - name: Build
+        if: steps.mode.outputs.raw != 'true'
         run: hugo --gc --minify
+      # Raw static mode: `static/` is published byte-for-byte — no Hugo, no
+      # minify, no `npm ci`/`npm run`, no site code runs. The manifest travels
+      # inside `public/.sitebrew/` so the credentialed deploy job can verify it.
+      - name: Stage raw static tree
+        if: steps.mode.outputs.raw == 'true'
+        run: |
+          set -euo pipefail
+          [ -d static ] && [ ! -L static ] || { echo "::error::raw static mode needs a static/ directory"; exit 1; }
+          if [ -n "$(find static -type l -print -quit)" ]; then
+            echo "::error::static/ must not contain symlinks in raw static mode"
+            exit 1
+          fi
+          rm -rf public
+          mkdir public
+          cp -R static/. public/
+          if [ -f .sitebrew/source-manifest.json ] && [ ! -L .sitebrew/source-manifest.json ]; then
+            mkdir -p public/.sitebrew
+            cp .sitebrew/source-manifest.json public/.sitebrew/source-manifest.json
+          fi
       # Handed to `cleanup` as an artifact, not through `actions/cache` the
       # way `build` → `deploy` is: on a `pull_request: closed` event the
       # runner's cache is read-only (`Cache mode: read` in the job log — the

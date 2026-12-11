@@ -273,3 +273,13 @@ before and during upload. Site build processes run in a separate job and cannot
 rewrite the marker on the deploy runner.
 PR-close cleanup includes the marker key when enabled, before hashing and
 uploading the final deletion list for SHA-256 verification.
+
+### Raw static mode (native imports)
+
+A site repo that commits `.sitebrew/raw-static.json` (written by the platform
+for native imports) is published from `static/` byte-for-byte: no Hugo, no
+minify, no `npm ci`. If `.sitebrew/source-manifest.json` is present, the
+uploader sets each file's `Content-Type` from `items[].mime` and fails the job
+unless each listed file's `bytes` and `sha256` match; files not listed use the
+extension mapping. The PR-close cleanup list is derived from the same tree.
+Sites without the marker are unchanged.
