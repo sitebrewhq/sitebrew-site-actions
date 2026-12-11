@@ -88,6 +88,14 @@ describe("raw static workflow mode", () => {
     assert.match(promote, /raw-gate:[\s\S]*node scripts\/raw-canary-check\.mjs/);
     assert.match(promote, /\n  promote:\n    needs: raw-gate\n/);
   });
+  test("promote gates stable on the real raw canary PR preview", () => {
+    const promote = readFileSync(new URL("../.github/workflows/promote.yml", import.meta.url), "utf8");
+    assert.match(promote, /promote-raw-canary\.mjs/);
+    assert.match(promote, /id: wait_raw[\s\S]*CANDIDATE_SHA: \$\{\{ steps\.raw_candidate\.outputs\.sha \}\}/);
+    assert.match(promote, /id: verify_raw[\s\S]*verify-raw-preview\.mjs/);
+    assert.match(promote, /name: Promote stable\n\s+if: [^\n]*wait_raw[^\n]*verify_raw\.outcome == 'success'/);
+    assert.doesNotMatch(promote, /\.github\/workflows[^\n]*git (add|push)/);
+  });
   test("synthetic raw site: served bytes and content-type equal the manifest", async () => {
     assert.equal(await runRawCanary(), 3);
   });

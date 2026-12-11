@@ -299,10 +299,24 @@ uploaded** to R2 and is not in the cleanup list; `/.sitebrew/build.json` is
 published only when the build marker is enabled. The PR-close cleanup list is
 derived from the same raw tree.
 
-**Release status.** `promote.yml` gates `stable` on `raw-gate`, a hermetic
-build+upload of `fixtures/raw-canary` (marker, manifest, `.ico` vendor MIME,
-binary, unminified HTML) checked against the manifest. It does not exercise a
-live R2 deploy/serve: that needs a second canary site repo (or a platform
-`canary-status` change) and is still outstanding. Aligning the platform's
-`SITE_ACTIONS_WORKFLOW_REFS` with the promoted revision is a separate release
-prerequisite and is not done here.
+**Release status.** `promote.yml` gates `stable` on two things:
+
+1. `raw-gate`, a fast hermetic pre-check (`scripts/raw-canary-check.mjs`) of
+   `fixtures/raw-canary` (marker, manifest, `.ico` vendor MIME, binary,
+   unminified HTML). It performs no real build, deploy or HTTP fetch.
+2. A real raw canary: after `candidate` moves, `scripts/promote-raw-canary.mjs`
+   pushes the fixture plus a marker commit to `sitebrew-canary-site`'s standing
+   `canary/promote-raw` branch (created from `canary/promote`, so it inherits
+   the permanent `build.yml@candidate` caller; no `.github/workflows` edit, no
+   `workflows` permission). Its standing PR is never merged. `promote.yml` waits
+   via `/canary-status` for **both** exact SHAs, then
+   `scripts/verify-raw-preview.mjs` fetches every manifest path from the PR
+   preview host (`staging-pr-<N>-<segment>.sitebrew.site`) and requires
+   SHA-256 and `Content-Type` to equal the manifest. Only then does `stable` move.
+
+Remaining one-time prerequisites (not verifiable from this repo): the repo
+variable `RAW_CANARY_SEGMENT` (the canary site's preview-host segment) must be
+set, or the verify step fails and `stable` stays put; and the minted
+`/canary-token` must be able to create `canary/promote-raw` and open its PR on
+first run (first run is the proof; if GitHub rejects the push, create the
+branch/PR once by hand). Existing `@stable` callers' OIDC trust is unchanged.

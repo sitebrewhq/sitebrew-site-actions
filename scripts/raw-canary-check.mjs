@@ -4,8 +4,8 @@
 // bytes and Content-Type per file equal the manifest, HTML is unminified and
 // the internal manifest is not published.
 //
-// Not a live R2 deploy: a live raw canary needs a second canary site repo
-// (or a platform `canary-status` change) — see README "Raw static mode".
+// Hermetic pre-check only. The real build+deploy+HTTP check is the standing
+// `canary/promote-raw` PR (promote-raw-canary.mjs + verify-raw-preview.mjs).
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
