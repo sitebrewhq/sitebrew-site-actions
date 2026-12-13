@@ -25,12 +25,32 @@ const REGION = "auto";
 const SERVICE = "s3";
 const BUILD_MARKER = ".sitebrew/build.json";
 
-export function expectedBuildMarker({ sourceCommit, imageDigest = null }) {
+// SHA/digest are identities, not ordered revisions. GitHub's run ID orders
+// newly created runs across workflows; attempt orders re-runs of the same ID.
+// Keep decimal strings (BigInt comparison) to avoid Number precision loss.
+function runOrder(marker) {
+  if (!/^[1-9][0-9]*$/.test(marker.runId ?? "") || !/^[1-9][0-9]*$/.test(marker.runAttempt ?? "")) {
+    throw new Error("build marker requires positive decimal runId and runAttempt");
+  }
+  return [BigInt(marker.runId), BigInt(marker.runAttempt)];
+}
+
+function compareRuns(a, b) {
+  const left = runOrder(a), right = runOrder(b);
+  for (let i = 0; i < left.length; i++) {
+    if (left[i] !== right[i]) return left[i] > right[i] ? 1 : -1;
+  }
+  return 0;
+}
+
+export function expectedBuildMarker({ sourceCommit, imageDigest = null, runId, runAttempt }) {
   if (!/^[0-9a-f]{40}$/i.test(sourceCommit ?? "")) throw new Error("invalid source SHA");
   if (imageDigest !== null && !/^sha256:[0-9a-f]{64}$/i.test(imageDigest)) {
     throw new Error("invalid image digest");
   }
+  if (runId !== undefined || runAttempt !== undefined) runOrder({ runId, runAttempt });
   return Buffer.from(JSON.stringify({
+    ...(runId === undefined ? {} : { runId, runAttempt }),
     sourceCommit: sourceCommit.toLowerCase(),
     imageDigest: imageDigest?.toLowerCase() ?? null,
   }) + "\n");
@@ -157,13 +177,14 @@ function encodeUriPath(path) {
  * disagrees with the one `fetch` actually puts on the wire and breaking
  * the signature for any key outside plain ASCII.
  */
-export function signPutRequest({ url, body, contentType, accessKeyId, secretAccessKey, sessionToken, now = new Date() }) {
+export function signPutRequest({ url, body, contentType, accessKeyId, secretAccessKey, sessionToken, now = new Date(), method = "PUT", conditions = {} }) {
   const { hostname, pathname } = new URL(url);
   const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
   const dateStamp = amzDate.slice(0, 8);
   const payloadHash = hexHash(body);
 
   const headers = {
+    ...conditions,
     host: hostname,
     "content-length": String(body.length),
     "content-type": contentType,
@@ -176,7 +197,7 @@ export function signPutRequest({ url, body, contentType, accessKeyId, secretAcce
   const signedHeaders = signedHeaderNames.join(";");
 
   const canonicalRequest = [
-    "PUT",
+    method,
     pathname,
     "",
     canonicalHeaders,
@@ -202,9 +223,45 @@ export function signPutRequest({ url, body, contentType, accessKeyId, secretAcce
   return { headers: { ...headers, authorization } };
 }
 
-async function putObject({ url, body, contentType, accessKeyId, secretAccessKey, sessionToken, fetchImpl }) {
-  const { headers } = signPutRequest({ url, body, contentType, accessKeyId, secretAccessKey, sessionToken });
-  return fetchImpl(url, { method: "PUT", body, headers });
+async function s3Request({ fetchImpl, method = "PUT", ...options }) {
+  const { headers } = signPutRequest({ ...options, method });
+  return fetchImpl(options.url, { method, ...(method === "PUT" ? { body: options.body } : {}), headers });
+}
+
+/** CAS is retried only after re-reading and comparing the winning run. */
+async function publishMarker({ body, ordered, log, ...request }) {
+  const candidate = ordered ? JSON.parse(body) : null;
+  for (let attempt = 0; attempt < 16; attempt++) {
+    const current = await s3Request({ ...request, method: "GET", body: Buffer.alloc(0) });
+    let conditions;
+    if (current.status === 404) conditions = { "if-none-match": "*" };
+    else {
+      if (!current.ok) throw new Error(`reading build marker answered ${current.status}`);
+      const etag = current.headers.get("etag");
+      if (!etag) throw new Error("build marker read has no ETag; refusing unconditional write");
+      if (candidate) {
+        const existing = JSON.parse(await current.text());
+        // Pre-ordering markers contain only sourceCommit/imageDigest. Permit
+        // migration once; partially present or malformed ordering fails closed.
+        if (existing.runId !== undefined || existing.runAttempt !== undefined) {
+          if (compareRuns(candidate, existing) <= 0) {
+            log("build marker superseded: same or newer completed run kept; skipping marker (success)");
+            return false;
+          }
+        }
+      }
+      conditions = { "if-match": etag };
+    }
+    const response = await s3Request({ ...request, body, conditions });
+    if (response.status === 412) {
+      log("build marker CAS lost race (412); re-reading completed run before retry");
+      continue;
+    }
+    if (!response.ok) throw new Error(`uploading build marker answered ${response.status}: ${(await response.text()).slice(0, 300)}`);
+    log("uploaded completion marker last");
+    return true;
+  }
+  throw new Error("build marker CAS contention exceeded retry limit");
 }
 
 /**
@@ -216,13 +273,7 @@ async function putObject({ url, body, contentType, accessKeyId, secretAccessKey,
  */
 const UPLOAD_CONCURRENCY = 8;
 
-/**
- * On the first rejected `worker` call, `Promise.all` below rejects right
- * away, but the other `runNext` loops already in flight keep going
- * uncancelled — intentional, not a bug: `main()` catches and
- * `process.exit(1)`s shortly after, and adding cancellation here would be
- * more code for a run that is about to die anyway.
- */
+/** Await every worker, including on failure, before considering completion. */
 async function runWithConcurrency(items, limit, worker) {
   let next = 0;
   async function runNext() {
@@ -231,7 +282,9 @@ async function runWithConcurrency(items, limit, worker) {
       await worker(items[index]);
     }
   }
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, runNext));
+  const results = await Promise.allSettled(Array.from({ length: Math.min(limit, items.length) }, runNext));
+  const failed = results.find((result) => result.status === "rejected");
+  if (failed) throw failed.reason;
 }
 
 /** Upload every file under `directory` to `<prefix><relativePath>` in `bucket`. */
@@ -277,17 +330,14 @@ export async function uploadDirectoryToR2({
   // Raw mode: the internal manifest (source origin + full inventory) is only
   // verified, never published.
   const toUpload = rawStatic ? files.filter((f) => f !== SOURCE_MANIFEST) : files;
-  await runWithConcurrency(toUpload, UPLOAD_CONCURRENCY, async (path) => {
+  await runWithConcurrency(toUpload.filter((path) => path !== BUILD_MARKER), UPLOAD_CONCURRENCY, async (path) => {
     const body = await readFile(join(directory, path));
     if (manifest?.has(path) && (body.length !== manifest.get(path).bytes || hexHash(body) !== manifest.get(path).sha256)) {
       throw new Error(`${path}: changed after manifest verification`);
     }
-    if (path === BUILD_MARKER && expectedMarker && !body.equals(expectedMarker)) {
-      throw new Error("build marker changed before upload");
-    }
     const key = `${prefix}${path}`;
     const url = `${endpoint}/${bucket}/${encodeUriPath(key)}`;
-    const response = await putObject({
+    const response = await s3Request({
       url,
       body,
       contentType: manifest?.get(path)?.mime ?? contentTypeFor(path),
@@ -303,7 +353,17 @@ export async function uploadDirectoryToR2({
     log(`uploaded ${key}`);
   });
 
-  return { uploaded: toUpload.length };
+  let markerUploaded = false;
+  if (toUpload.includes(BUILD_MARKER)) {
+    const body = await readFile(join(directory, BUILD_MARKER));
+    if (expectedMarker && !body.equals(expectedMarker)) throw new Error("build marker changed before upload");
+    markerUploaded = await publishMarker({
+      url: `${endpoint}/${bucket}/${encodeUriPath(`${prefix}${BUILD_MARKER}`)}`,
+      body, ordered: expectedMarker && JSON.parse(expectedMarker).runId !== undefined,
+      contentType: contentTypeFor(BUILD_MARKER), accessKeyId, secretAccessKey, sessionToken, fetchImpl, log,
+    });
+  }
+  return { uploaded: toUpload.filter((path) => path !== BUILD_MARKER).length + Number(markerUploaded) };
 }
 
 async function main() {
@@ -318,6 +378,8 @@ async function main() {
     RAW_STATIC,
     EXPECTED_SOURCE_COMMIT,
     EXPECTED_IMAGE_DIGEST,
+    GITHUB_RUN_ID,
+    GITHUB_RUN_ATTEMPT,
     SITE_DIR = "public",
   } = process.env;
 
@@ -334,8 +396,11 @@ async function main() {
 
   let marker;
   if (BUILD_MARKER_ENABLED === "true") {
+    runOrder({ runId: GITHUB_RUN_ID, runAttempt: GITHUB_RUN_ATTEMPT });
     marker = expectedBuildMarker({
       sourceCommit: EXPECTED_SOURCE_COMMIT,
+      runId: GITHUB_RUN_ID,
+      runAttempt: GITHUB_RUN_ATTEMPT,
       imageDigest: EXPECTED_IMAGE_DIGEST === undefined ? null : EXPECTED_IMAGE_DIGEST,
     });
     await writeBuildMarker(SITE_DIR, marker);

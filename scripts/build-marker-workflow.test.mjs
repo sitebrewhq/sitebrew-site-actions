@@ -48,6 +48,7 @@ for (const name of ["build", "sitebrew"]) {
               syncBuiltinESMExports();
             }
             globalThis.fetch = async (url, options) => {
+              if (options.method === "GET") return { status: 404 };
               appendFileSync("uploaded.jsonl", JSON.stringify({ url, body: options.body.toString("base64") }) + "\\n");
               return { ok: true };
             };
@@ -63,7 +64,7 @@ for (const name of ["build", "sitebrew"]) {
             "steps.mint.outputs.secretAccessKey": "SECRET",
             "steps.mint.outputs.sessionToken": "SESSION",
           };
-          const env = { ...process.env, NODE_OPTIONS: `--import=${transport}` };
+          const env = { ...process.env, GITHUB_RUN_ID: "100", GITHUB_RUN_ATTEMPT: "1", NODE_OPTIONS: `--import=${transport}` };
           delete env.BUILD_MARKER_ENABLED;
           for (const [key, value] of Object.entries(upload.env)) {
             env[key] = value.replace(/\$\{\{ (.*?) \}\}/g, (_, expression) => String(values[expression] ?? ""));
@@ -88,7 +89,7 @@ for (const name of ["build", "sitebrew"]) {
           const expected = [["index.html", "legacy site\n"]];
           if (enabled || existing) {
             const marker = enabled
-              ? JSON.stringify({ sourceCommit, imageDigest: name === "sitebrew" ? imageDigest : null }) + "\n"
+              ? JSON.stringify({ runId: "100", runAttempt: "1", sourceCommit, imageDigest: name === "sitebrew" ? imageDigest : null }) + "\n"
               : "site-owned marker, not workflow JSON\n";
             expected.unshift([".sitebrew/build.json", marker]);
             assert.equal(readFileSync(markerPath, "utf8"), marker);
