@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
-import { uploadDirectoryToR2 } from "./upload-to-r2.mjs";
+import { expectedBuildMarker, uploadDirectoryToR2, writeBuildMarker } from "./upload-to-r2.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const workflow = readFileSync(join(root, ".github/workflows/build.yml"), "utf8");
@@ -34,14 +34,21 @@ export async function runRawCanary() {
     }
     assert.match(readFileSync(out, "utf8"), /^raw=true$/m);
 
+    const marker = expectedBuildMarker({ sourceCommit: "a".repeat(40), runId: "1", runAttempt: "1" });
+    await writeBuildMarker(join(dir, "public"), marker);
     const served = new Map();
     await uploadDirectoryToR2({
       directory: join(dir, "public"), accountId: "a", bucket: "b", prefix: "p/", accessKeyId: "k", secretAccessKey: "s", sessionToken: "t",
-      rawStatic: true, log() {},
-      fetchImpl: async (url, init) => { served.set(decodeURIComponent(new URL(url).pathname.split("/").slice(3).join("/")), { body: init.body, type: init.headers["content-type"] }); return { ok: true }; },
+      rawStatic: true, expectedMarker: marker, log() {},
+      fetchImpl: async (url, init) => { if (init.method === "GET") return { status: 404 }; served.set(decodeURIComponent(new URL(url).pathname.split("/").slice(3).join("/")), { body: init.body, type: init.headers["content-type"] }); return { ok: true }; },
     });
     const { items } = JSON.parse(readFileSync(join(dir, ".sitebrew/source-manifest.json"), "utf8"));
-    assert.deepEqual([...served.keys()].sort(), items.map((i) => i.path).sort(), "served set must equal manifest (no internal manifest)");
+    const artifacts = ["replica-path-rules.json", "static-import.json"];
+    assert.deepEqual([...served.keys()].sort(), [...items.map((i) => i.path), ...artifacts.map((name) => `.sitebrew/${name}`), ".sitebrew/build.json"].sort(), "served set includes only inventory, allowed artifacts and completion marker");
+    for (const name of artifacts) {
+      assert.deepEqual(served.get(`.sitebrew/${name}`).body, readFileSync(join(dir, ".sitebrew", name)));
+    }
+    assert.deepEqual(served.get(".sitebrew/build.json").body, marker);
     for (const item of items) {
       const got = served.get(item.path);
       assert.equal(got.type, item.mime, `${item.path}: content-type`);

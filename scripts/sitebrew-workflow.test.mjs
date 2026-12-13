@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { parse } from "yaml";
 
 const workflow = (name) => parse(readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), "utf8"));
@@ -23,8 +26,9 @@ test("closed-PR cleanup emits main's SHA-256 job output without a cache write", 
   assert.deepEqual(build.outputs, legacy["cleanup-build"].outputs);
   assert.ok(!build.steps.some((entry) => entry.uses?.startsWith("actions/cache/")));
   // This step also runs inside the builder container, whose default shell is sh.
-  assert.deepEqual(step(build, "Emit build file list"), {
-    ...step(legacy["cleanup-build"], "Emit build file list"), shell: "bash",
+  assert.equal(step(build, "Emit build file list").shell, "bash");
+  assert.deepEqual(step(build, "Emit build file list").env, {
+    BUILD_MARKER_ENABLED: step(legacy["cleanup-build"], "Emit build file list").env.BUILD_MARKER_ENABLED,
   });
 });
 
@@ -82,3 +86,27 @@ for (const [job, mint, callback] of [
     });
   }
 }
+
+// build.yml now has a raw-only inventory branch. Compare its Hugo behavior
+// with the image workflow by executing both producers, including metadata.
+test("Hugo cleanup producers preserve the same inventory and hash", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "hugo-cleanup-parity-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "public/.sitebrew"), { recursive: true });
+  writeFileSync(join(dir, "public/index.html"), "html");
+  writeFileSync(join(dir, "public/.sitebrew/source-manifest.json"), "{}");
+  writeFileSync(join(dir, "public/.sitebrew/other.json"), "{}");
+  for (const enabled of ["false", "true"]) {
+    const results = [];
+    for (const [index, build] of [jobs["cleanup-build"], legacy["cleanup-build"]].entries()) {
+      const output = join(dir, `output-${index}-${enabled}`);
+      const result = spawnSync("bash", ["-e", "-o", "pipefail", "-c", step(build, "Emit build file list").run], {
+        cwd: dir, env: { ...process.env, RUNNER_TEMP: dir, GITHUB_OUTPUT: output, BUILD_MARKER_ENABLED: enabled, RAW_STATIC: "false" }, encoding: "utf8",
+      });
+      assert.equal(result.status, 0, result.stderr);
+      results.push({ list: readFileSync(join(dir, "cleanup-files.txt"), "utf8"), hash: readFileSync(output, "utf8") });
+    }
+    assert.deepEqual(results[0], results[1]);
+    assert.match(results[0].list, /\.sitebrew\/source-manifest\.json/);
+  }
+});

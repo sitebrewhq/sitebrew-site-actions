@@ -329,7 +329,10 @@ export async function uploadDirectoryToR2({
 
   // Raw mode: the internal manifest (source origin + full inventory) is only
   // verified, never published.
-  const toUpload = rawStatic ? files.filter((f) => f !== SOURCE_MANIFEST) : files;
+  // Only these platform artifacts are public in raw mode. The inventory
+  // exception above remains limited to .sitebrew/; static content stays strict.
+  const publicArtifacts = new Set([BUILD_MARKER, ".sitebrew/replica-path-rules.json", ".sitebrew/static-import.json"]);
+  const toUpload = rawStatic ? files.filter((f) => !f.startsWith(".sitebrew/") || publicArtifacts.has(f)) : files;
   await runWithConcurrency(toUpload.filter((path) => path !== BUILD_MARKER), UPLOAD_CONCURRENCY, async (path) => {
     const body = await readFile(join(directory, path));
     if (manifest?.has(path) && (body.length !== manifest.get(path).bytes || hexHash(body) !== manifest.get(path).sha256)) {
@@ -395,7 +398,7 @@ async function main() {
   }
 
   let marker;
-  if (BUILD_MARKER_ENABLED === "true") {
+  if (BUILD_MARKER_ENABLED === "true" || RAW_STATIC === "true") {
     runOrder({ runId: GITHUB_RUN_ID, runAttempt: GITHUB_RUN_ATTEMPT });
     marker = expectedBuildMarker({
       sourceCommit: EXPECTED_SOURCE_COMMIT,

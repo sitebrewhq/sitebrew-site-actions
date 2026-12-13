@@ -21,9 +21,10 @@ for (const name of ["build", "sitebrew"]) {
     assert.equal(upload.env.BUILD_MARKER_ENABLED, "${{ inputs.build-marker }}");
   });
 
-  for (const { enabled, tamper = false } of [{}, { enabled: false }, { enabled: true }, { enabled: true, tamper: true }]) {
+  for (const { enabled, tamper = false, raw = false } of [{}, { enabled: false }, { enabled: true }, { enabled: true, tamper: true },
+    ...(name === "build" ? [{ raw: true }, { raw: true, enabled: false }, { raw: true, enabled: true }, { raw: true, tamper: true }] : [])]) {
     for (const existing of [false, true]) {
-      test(`${name}: actual upload command, marker=${enabled ?? "default"}, existing=${existing}, tamper=${tamper}`, () => {
+      test(`${name}: actual upload command, marker=${enabled ?? "default"}, existing=${existing}, tamper=${tamper}, raw=${raw}`, () => {
         const dir = mkdtempSync(join(tmpdir(), "build-marker-workflow-"));
         try {
           mkdirSync(join(dir, "public"));
@@ -56,6 +57,7 @@ for (const name of ["build", "sitebrew"]) {
           const values = {
             "inputs.build-marker": enabled ?? workflow.on.workflow_call.inputs["build-marker"]?.default,
             "github.sha": sourceCommit,
+            "needs.build.outputs.raw": String(raw),
             "needs.resolve.outputs.digest": imageDigest,
             "steps.mint.outputs.accountId": "acct123",
             "steps.mint.outputs.bucket": "sitebrew-sites",
@@ -69,7 +71,7 @@ for (const name of ["build", "sitebrew"]) {
           for (const [key, value] of Object.entries(upload.env)) {
             env[key] = value.replace(/\$\{\{ (.*?) \}\}/g, (_, expression) => String(values[expression] ?? ""));
           }
-          if (!enabled) {
+          if (!enabled && !raw) {
             // Opted-out callers must not require or validate marker metadata either.
             env.EXPECTED_SOURCE_COMMIT = "invalid SHA";
             env.EXPECTED_IMAGE_DIGEST = "invalid digest";
@@ -87,8 +89,8 @@ for (const name of ["build", "sitebrew"]) {
             .map(({ url, body }) => [new URL(url).pathname.replace("/sitebrew-sites/sites/x/", ""), Buffer.from(body, "base64").toString()])
             .sort(([a], [b]) => a.localeCompare(b));
           const expected = [["index.html", "legacy site\n"]];
-          if (enabled || existing) {
-            const marker = enabled
+          if (enabled || raw || existing) {
+            const marker = enabled || raw
               ? JSON.stringify({ runId: "100", runAttempt: "1", sourceCommit, imageDigest: name === "sitebrew" ? imageDigest : null }) + "\n"
               : "site-owned marker, not workflow JSON\n";
             expected.unshift([".sitebrew/build.json", marker]);
