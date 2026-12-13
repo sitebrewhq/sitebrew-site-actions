@@ -260,19 +260,45 @@ than only failing silently against a live R2 endpoint.
 ### Serving proof marker
 
 Both reusable publish workflows accept `build-marker: true` to place
-`public/.sitebrew/build.json` in the uploaded site. The input defaults to `false`,
-preserving existing site output, including any site-owned file at that path.
-When enabled, the marker contains `sourceCommit` (the checked-out push SHA) and
-`imageDigest` (the validated pinned digest for `sitebrew.yml`, or `null` for
-legacy `build.yml`). The platform reads that path through the site's public
-hostname after observing Actions success; the marker must match before the
-change becomes published. Rollback reruns the earlier commit's Actions run and
-therefore uploads that commit's marker again. The deploy job generates the marker
-from workflow values after restoring the build output, then verifies its bytes
+`public/.sitebrew/build.json` in the uploaded site. In Hugo mode the input defaults
+to `false`, preserving existing site output, including any site-owned file at
+that path. Raw mode always generates and publishes the marker, regardless of
+this input.
+
+The generated marker contains `sourceCommit` (the workflow's checkout commit;
+for pull requests, the merge commit rather than the PR head), `imageDigest`
+(the validated pinned digest for `sitebrew.yml`, or `null` for legacy
+`build.yml`), and positive decimal strings `runId` / `runAttempt` from
+`GITHUB_RUN_ID` / `GITHUB_RUN_ATTEMPT`. The platform reads the marker through
+the site's public hostname after observing Actions success; the marker must
+match before the change becomes published. The deploy job generates it from
+workflow values after restoring the build output, then verifies its bytes
 before and during upload. Site build processes run in a separate job and cannot
-rewrite the marker on the deploy runner.
-PR-close cleanup includes the marker key when enabled, before hashing and
-uploading the final deletion list for SHA-256 verification.
+rewrite the marker on the deploy runner. PR-close cleanup includes the marker
+key when generated, before hashing and uploading the final deletion list for
+SHA-256 verification.
+
+The marker is uploaded last using conditional writes and a lexicographic
+`(runId, runAttempt)` comparison (run ID first). This is a **best-effort
+tiebreak relying on an undocumented provider assumption** that numeric run IDs
+follow run creation order. [GitHub's variables documentation](https://docs.github.com/en/actions/reference/workflows-and-actions/variables)
+documents `GITHUB_RUN_ID` only as unique within a repository, not as monotonic.
+`GITHUB_RUN_NUMBER` increases only per workflow and reflects run creation order,
+not revision order; it is not used by this comparison. A candidate with an equal
+or lower tuple preserves the existing ordered marker, so re-running an older
+run no longer overwrites a marker with a higher run ID. For rollback, create a
+**new run for the intended revision**, using the platform's rollback flow;
+re-running the old run is not a rollback mechanism. A new run still does not
+guarantee marker publication or whole-site consistency.
+
+**Marker order is not evidence that the marker holds the newest revision.**
+Revision evidence requires `marker.sourceCommit` to equal the merge/checkout
+commit from GitHub run metadata for an exact run/attempt, terminal state of
+all runs that can write the prefix, and the operator's own HTTP byte comparison
+of the served content against the intended output. Conditional writes protect
+only the completion marker: an older run can overwrite shared-prefix content
+before its marker is skipped, so a retained marker alone does not prove a
+consistent site snapshot.
 
 ### Raw static mode (native imports)
 
@@ -295,9 +321,13 @@ equal the listed paths exactly; an unlisted file fails the job. Without a
 manifest the extension mapping applies.
 
 The internal manifest (source origin, full inventory) is verified but **not
-uploaded** to R2 and is not in the cleanup list; `/.sitebrew/build.json` is
-published only when the build marker is enabled. The PR-close cleanup list is
-derived from the same raw tree.
+uploaded** to R2 and is not in the cleanup list. Raw mode always publishes
+`/.sitebrew/build.json`. If present, the root metadata artifacts
+`.sitebrew/replica-path-rules.json` and `.sitebrew/static-import.json` are
+validated and copied byte-for-byte to the corresponding public `/.sitebrew/`
+paths; other source `.sitebrew` files are not published. These two artifacts
+are public metadata and must not contain secrets. The PR-close cleanup list
+includes the public artifacts and generated marker from the same raw tree.
 
 **Release status.** `promote.yml` gates `stable` on two things:
 
@@ -312,7 +342,10 @@ derived from the same raw tree.
    via `/canary-status` for **both** exact SHAs, then
    `scripts/verify-raw-preview.mjs` fetches every manifest path from the PR
    preview host (`staging-pr-<N>-<segment>.sitebrew.site`) and requires
-   SHA-256 and `Content-Type` to equal the manifest. Only then does `stable` move.
+   SHA-256 and `Content-Type` to equal the manifest. It also checks the fixture's
+   exact CSP header and redirect status/Location from the public metadata artifacts.
+   The live canary CSP fixture is test-only and is not a site configuration.
+   Only then does `stable` move.
 
 Remaining one-time prerequisites (not verifiable from this repo): the repo
 variable `RAW_CANARY_SEGMENT` (the canary site's preview-host segment) must be

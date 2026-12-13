@@ -25,8 +25,15 @@ const REGION = "auto";
 const SERVICE = "s3";
 const BUILD_MARKER = ".sitebrew/build.json";
 
-// SHA/digest are identities, not ordered revisions. GitHub's run ID orders
-// newly created runs across workflows; attempt orders re-runs of the same ID.
+// SHA/digest are identities, not ordered revisions. Comparing (runId, runAttempt)
+// is a best-effort tiebreak: numeric run-ID chronology is an undocumented provider
+// assumption. GitHub documents GITHUB_RUN_ID as repository-unique, not monotonic;
+// GITHUB_RUN_NUMBER increases only per workflow, in creation order, not revision
+// order (https://docs.github.com/en/actions/reference/workflows-and-actions/variables).
+// Marker order is not evidence of the newest revision. Revision evidence requires
+// marker.sourceCommit to equal the merge/checkout commit from GitHub metadata for
+// an exact run/attempt, terminal states for all runs able to write the prefix,
+// and an independent HTTP byte comparison of the served content.
 // Keep decimal strings (BigInt comparison) to avoid Number precision loss.
 function runOrder(marker) {
   if (!/^[1-9][0-9]*$/.test(marker.runId ?? "") || !/^[1-9][0-9]*$/.test(marker.runAttempt ?? "")) {
