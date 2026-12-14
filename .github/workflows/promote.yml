@@ -90,10 +90,27 @@ jobs:
   # advances past a broken raw path. It is a fast hermetic pre-check only (no
   # R2, no HTTP); the real build+deploy+serve check is the raw canary PR below.
   raw-gate:
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: [self-hosted, linux, x64, railway]
     permissions:
       contents: read
     steps:
+      # Self-hosted Railway runners ship no npm and no guaranteed Node.js, and
+      # callers only allow platform-allowlisted actions, so Node.js is installed
+      # by a checksum-verified `run:` step into the per-job RUNNER_TEMP (the
+      # runner clears it at job start; it is also removed first here).
+      - name: Install Node.js (checksum-pinned)
+        env:
+          NODE_VERSION: "22.24.0"
+          NODE_SHA256: d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/node" "$RUNNER_TEMP/node.tar.xz"
+          curl -fsSL -o "$RUNNER_TEMP/node.tar.xz" "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz"
+          printf '%s  %s\n' "$NODE_SHA256" "$RUNNER_TEMP/node.tar.xz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/node"
+          tar -xJf "$RUNNER_TEMP/node.tar.xz" -C "$RUNNER_TEMP/node" --strip-components=1
+          rm -f "$RUNNER_TEMP/node.tar.xz"
+          echo "$RUNNER_TEMP/node/bin" >> "$GITHUB_PATH"
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.2
       - name: Verify synthetic raw site
@@ -101,7 +118,7 @@ jobs:
 
   promote:
     needs: raw-gate
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: [self-hosted, linux, x64, railway]
     permissions:
       # To force-move this repository's own `stable` tag on success, with
       # the default `GITHUB_TOKEN` — no cross-repo credential needed for a
@@ -112,6 +129,23 @@ jobs:
       # credential for the canary repo beyond that minted, short-lived token.
       id-token: write
     steps:
+      # Self-hosted Railway runners ship no npm and no guaranteed Node.js, and
+      # callers only allow platform-allowlisted actions, so Node.js is installed
+      # by a checksum-verified `run:` step into the per-job RUNNER_TEMP (the
+      # runner clears it at job start; it is also removed first here).
+      - name: Install Node.js (checksum-pinned)
+        env:
+          NODE_VERSION: "22.24.0"
+          NODE_SHA256: d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/node" "$RUNNER_TEMP/node.tar.xz"
+          curl -fsSL -o "$RUNNER_TEMP/node.tar.xz" "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz"
+          printf '%s  %s\n' "$NODE_SHA256" "$RUNNER_TEMP/node.tar.xz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/node"
+          tar -xJf "$RUNNER_TEMP/node.tar.xz" -C "$RUNNER_TEMP/node" --strip-components=1
+          rm -f "$RUNNER_TEMP/node.tar.xz"
+          echo "$RUNNER_TEMP/node/bin" >> "$GITHUB_PATH"
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.2
 

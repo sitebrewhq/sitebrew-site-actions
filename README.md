@@ -53,6 +53,12 @@ has no OIDC permission. The publish job restores the build cache and uses
 the same scoped OIDC upload, preview callback, and PR comment as the legacy
 workflow. Sites still calling `build.yml` use its unchanged runner build path.
 
+All jobs in this repository's workflows (`build.yml`, `sitebrew.yml`, `ci.yml`,
+`promote.yml`) run on the self-hosted pool `[self-hosted, linux, x64, railway]`;
+no Blacksmith or GitHub-hosted label remains (`scripts/runner-labels.test.mjs`).
+The Railway image has no npm, so each job that needs Node.js first installs a
+checksum-pinned Node.js in a `run:` step (no extra action).
+
 For rollback, re-run an earlier successful publish run of this workflow.
 The build summary records that SHA and the resolved image digest. A re-run
 checks out the same source commit and resolves against the same reviewed
