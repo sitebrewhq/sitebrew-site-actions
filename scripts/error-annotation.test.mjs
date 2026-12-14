@@ -36,6 +36,8 @@ async function failUpload({ files = {}, fetchImpl, marker = true }) {
   }
 }
 
+const LIST = "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>";
+const withList = (fn) => async (u, o) => (String(u).includes("list-type") ? resp(200, LIST) : fn(u, o));
 const resp = (status, text = "", headers = {}) => ({ ok: status >= 200 && status < 300, status, text: async () => text, headers: new Headers(headers) });
 
 test("content PUT 403 with an XML body echoing request headers is annotated and redacted", async () => {
@@ -52,15 +54,15 @@ test("content PUT 403 with an XML body echoing request headers is annotated and 
 });
 
 test("marker read 403, marker write 400 and CAS exhaustion each produce one annotation", async () => {
-  const read = await failUpload({ fetchImpl: async () => resp(403, "nope") });
+  const read = await failUpload({ fetchImpl: withList(async () => resp(403, "nope")) });
   assert.match(errorAnnotation("upload-to-r2", read, ENV), /reading build marker answered 403/);
   assertWellFormed(errorAnnotation("upload-to-r2", read, ENV));
 
-  const write = await failUpload({ fetchImpl: async (u, o) => (o.method === "GET" ? resp(404) : resp(400, "<Error>bad</Error>")) });
+  const write = await failUpload({ fetchImpl: withList(async (u, o) => (o.method === "GET" ? resp(404) : resp(400, "<Error>bad</Error>"))) });
   assert.match(errorAnnotation("upload-to-r2", write, ENV), /uploading build marker answered 400/);
   assertWellFormed(errorAnnotation("upload-to-r2", write, ENV));
 
-  const cas = await failUpload({ fetchImpl: async (u, o) => (o.method === "GET" ? resp(404) : resp(412)) });
+  const cas = await failUpload({ fetchImpl: withList(async (u, o) => (o.method === "GET" ? resp(404) : resp(412))) });
   assert.match(errorAnnotation("upload-to-r2", cas, ENV), /CAS contention/);
   assertWellFormed(errorAnnotation("upload-to-r2", cas, ENV));
 });
