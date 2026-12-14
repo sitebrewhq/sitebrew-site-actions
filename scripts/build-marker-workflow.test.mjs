@@ -36,6 +36,8 @@ for (const name of ["build", "sitebrew"]) {
           }
           mkdirSync(join(dir, ".site-actions", "scripts"), { recursive: true });
           copyFileSync(join(root, "scripts", "upload-to-r2.mjs"), join(dir, ".site-actions", "scripts", "upload-to-r2.mjs"));
+          copyFileSync(join(root, "scripts", "path-rules.mjs"), join(dir, ".site-actions", "scripts", "path-rules.mjs"));
+          writeFileSync(join(dir, ".path-rules-handoff.json"), JSON.stringify({ sourceCommit, sha256: null }) + "\n");
           // Run the workflow command and real CLI, replacing only the R2 transport.
           const transport = join(dir, "transport.mjs");
           writeFileSync(transport, `
@@ -72,8 +74,8 @@ for (const name of ["build", "sitebrew"]) {
             env[key] = value.replace(/\$\{\{ (.*?) \}\}/g, (_, expression) => String(values[expression] ?? ""));
           }
           if (!enabled && !raw) {
-            // Opted-out callers must not require or validate marker metadata either.
-            env.EXPECTED_SOURCE_COMMIT = "invalid SHA";
+            // Opted-out callers must not require or validate marker metadata either
+            // (the source commit is still checked against the path-rules handoff).
             env.EXPECTED_IMAGE_DIGEST = "invalid digest";
           }
           const result = spawnSync("bash", ["-e", "-o", "pipefail", "-c", upload.run], { cwd: dir, env, encoding: "utf8" });
@@ -98,6 +100,9 @@ for (const name of ["build", "sitebrew"]) {
           } else {
             assert.equal(existsSync(join(dir, "public", ".sitebrew")), false);
           }
+          // No committed artifact: the deploy writes the generated empty document.
+          expected.push([".sitebrew/replica-path-rules.json", '{"version":1,"rules":[]}\n']);
+          expected.sort(([a], [b]) => a.localeCompare(b));
           assert.deepEqual(uploaded, expected, "legacy keys and bytes must be preserved unless explicitly opted in");
         } finally {
           rmSync(dir, { recursive: true, force: true });

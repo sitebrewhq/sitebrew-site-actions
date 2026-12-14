@@ -147,6 +147,7 @@ test("real CLI exits nonzero on file failure and zero when its marker loses a 41
   const site = join(dir, "public");
   await writeBuildMarker(site, Buffer.from("replaced"));
   await writeFile(join(site, "index.html"), "file");
+  await writeFile(join(dir, "handoff.json"), JSON.stringify({ sourceCommit: "a".repeat(40), sha256: null }));
   for (const fail of [true, false]) {
     const transport = join(dir, "transport.mjs");
     await writeFile(transport, `
@@ -166,7 +167,7 @@ test("real CLI exits nonzero on file failure and zero when its marker loses a 41
     `);
     const result = spawnSync(process.execPath, ["--import", transport, new URL("./upload-to-r2.mjs", import.meta.url).pathname], {
       env: { ...process.env, R2_ACCOUNT_ID: "a", R2_BUCKET: "b", R2_PREFIX: "p/", R2_ACCESS_KEY_ID: "k", R2_SECRET_ACCESS_KEY: "s", R2_SESSION_TOKEN: "t",
-        BUILD_MARKER_ENABLED: "true", GITHUB_RUN_ID: "10", GITHUB_RUN_ATTEMPT: "1", EXPECTED_SOURCE_COMMIT: "a".repeat(40), SITE_DIR: site },
+        BUILD_MARKER_ENABLED: "true", GITHUB_RUN_ID: "10", GITHUB_RUN_ATTEMPT: "1", EXPECTED_SOURCE_COMMIT: "a".repeat(40), SITE_DIR: site, PATH_RULES_HANDOFF: join(dir, "handoff.json") },
       encoding: "utf8",
     });
     assert.equal(result.status, fail ? 1 : 0, result.stderr);

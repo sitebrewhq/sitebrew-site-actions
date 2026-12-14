@@ -11,9 +11,12 @@ import { uploadDirectoryToR2 } from "./upload-to-r2.mjs";
 const workflow = parse(readFileSync(new URL("../.github/workflows/build.yml", import.meta.url), "utf8"));
 const stage = (job) => workflow.jobs[job].steps.find((s) => s.name === "Stage raw static tree").run;
 const artifacts = {
-  "replica-path-rules.json": { body: '{ "version": 1, "rules": [] }\n', limit: 64 * 1024 + '{"version":1,"rules":}\n'.length },
+  "replica-path-rules.json": { body: '{"version":1,"rules":[]}\n', limit: 64 * 1024 + '{"version":1,"rules":}\n'.length },
   "static-import.json": { body: '{ "csp": {} }\n', limit: 1024 * 1024 },
 };
+// The rules artifact is copied and validated by "Install path rules artifact"
+// (path-rules-workflow.test.mjs); the raw staging step only handles static-import.
+const staged = Object.entries(artifacts).filter(([name]) => name !== "replica-path-rules.json");
 function repo(t) {
   const dir = mkdtempSync(join(tmpdir(), "raw-artifact-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -41,11 +44,12 @@ for (const job of ["build", "cleanup-build"]) {
     writeFileSync(join(dir, ".sitebrew/build.json"), "untrusted marker");
     r = runStage(job, dir);
     assert.equal(r.status, 0, r.stderr);
-    for (const [name, { body }] of Object.entries(artifacts)) assert.deepEqual(readFileSync(join(dir, "public/.sitebrew", name)), Buffer.from(body));
+    for (const [name, { body }] of staged) assert.deepEqual(readFileSync(join(dir, "public/.sitebrew", name)), Buffer.from(body));
+    assert.equal(existsSync(join(dir, "public/.sitebrew/replica-path-rules.json")), false, "rules travel through the git-blob copier only");
     assert.equal(existsSync(join(dir, "public/.sitebrew/unrelated.json")), false);
     assert.equal(existsSync(join(dir, "public/.sitebrew/build.json")), false);
   });
-  for (const [name, { body, limit }] of Object.entries(artifacts)) {
+  for (const [name, { body, limit }] of staged) {
     for (const kind of ["symlink", "dangling symlink", "directory", "oversize", "invalid JSON", "array", "null"]) {
       test(`${job}: rejects ${name}: ${kind}`, (t) => {
         const dir = repo(t), path = join(dir, ".sitebrew", name);
@@ -69,18 +73,8 @@ for (const job of ["build", "cleanup-build"]) {
       assert.deepEqual(readFileSync(join(dir, "public/.sitebrew", name)), bytes);
     });
   }
-  test(`${job}: limits shape to object/version/rules and leaves nativeImport open`, (t) => {
-    const dir = repo(t), path = join(dir, ".sitebrew/replica-path-rules.json");
-    for (const value of [{}, { version: 2, rules: [] }, { version: 1, rules: {} }]) {
-      writeFileSync(path, JSON.stringify(value));
-      assert.notEqual(runStage(job, dir).status, 0);
-    }
-    for (const extra of [{}, { nativeImport: true }, { nativeImport: false }, { nativeImport: "open", future: true }]) {
-      writeFileSync(path, JSON.stringify({ version: 1, rules: [], ...extra }));
-      const r = runStage(job, dir);
-      assert.equal(r.status, 0, r.stderr);
-    }
-    // Static-import deliberately accepts any JSON object, including {}.
+  test(`${job}: static-import accepts any JSON object`, (t) => {
+    const dir = repo(t);
     writeFileSync(join(dir, ".sitebrew/static-import.json"), "{}");
     assert.equal(runStage(job, dir).status, 0);
   });
@@ -99,6 +93,7 @@ test("raw artifact upload accepts metadata outside inventory while still rejecti
   writeFileSync(join(dir, ".sitebrew/source-manifest.json"), JSON.stringify(manifest));
   for (const [name, { body }] of Object.entries(artifacts)) writeFileSync(join(dir, ".sitebrew", name), body);
   assert.equal(runStage("build", dir).status, 0);
+  writeFileSync(join(dir, "public/.sitebrew/replica-path-rules.json"), artifacts["replica-path-rules.json"].body);
   writeFileSync(join(dir, "public/.sitebrew/unrelated.json"), "ignored by uploader too");
   const uploaded = new Map();
   const upload = () => uploadDirectoryToR2({
@@ -137,5 +132,5 @@ test("Hugo cleanup still includes its source-manifest file", (t) => {
     cwd: dir, env: { ...process.env, RUNNER_TEMP: dir, GITHUB_OUTPUT: join(dir, "output"), BUILD_MARKER_ENABLED: "false", RAW_STATIC: "false" }, encoding: "utf8",
   });
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(readFileSync(join(dir, "cleanup-files.txt"), "utf8"), ".sitebrew/source-manifest.json\n");
+  assert.equal(readFileSync(join(dir, "cleanup-files.txt"), "utf8"), ".sitebrew/replica-path-rules.json\n.sitebrew/source-manifest.json\n");
 });
