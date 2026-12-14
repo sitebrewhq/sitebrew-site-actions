@@ -262,6 +262,21 @@ output for a fixed request/date is checked against a signature independently
 computed with the `aws4` npm package, so a regression fails a test rather
 than only failing silently against a live R2 endpoint.
 
+### Stale objects are removed on every deploy
+
+A deploy leaves exactly the current build under its prefix (Hugo and raw static,
+preview and production alike). After all content PUTs, `scripts/upload-to-r2.mjs`
+lists the exact prefix returned by the API (ListObjectsV2 with the deploy
+credential, never a previous run's file list) and deletes every object the
+current build does not contain, so a file removed from the source stops being
+served. Only the platform-owned `.sitebrew/` documents remain besides the
+build: the purge never deletes a key under `.sitebrew/` and never lists or
+deletes outside the prefix. If the credential cannot list, or a deletion
+fails, the deployment fails before the rules document and completion marker are
+written (the previous marker stays). A run that is not newer than the stored
+marker (same `runId`/`runAttempt` comparison as the marker write) deletes
+nothing.
+
 ### Serving proof marker
 
 Both reusable publish workflows accept `build-marker: true` to place
@@ -326,9 +341,10 @@ copier and one validator (`scripts/path-rules.mjs`, a port of the platform's
   The credentialed `deploy` job recomputes the commit and SHA-256 against the
   handoff and validates the restored document again with this repository's
   `scripts/upload-to-r2.mjs` only; any mismatch fails the deployment.
-- **Order.** Every content PUT completes, then
-  `sites/<prefix>/.sitebrew/replica-path-rules.json`, then the completion marker
-  `.sitebrew/build.json`. A failed content upload leaves both untouched.
+- **Order.** Every content PUT completes, then the stale-object purge (below),
+  then `sites/<prefix>/.sitebrew/replica-path-rules.json`, then the completion
+  marker `.sitebrew/build.json`. A failed content upload or purge leaves both
+  untouched.
 - **Fallback.** A commit without the artifact deploys the generated empty
   document `{"version":1,"rules":[]}\n` in the same position, replacing a stale
   one; the log says `generated empty document`, whereas a committed empty

@@ -49,7 +49,7 @@ export async function runRawCanary() {
       directory: join(dir, "public"), accountId: "a", bucket: "b", prefix: "p/", accessKeyId: "k", secretAccessKey: "s", sessionToken: "t",
       rawStatic: true, expectedMarker: marker, log() {},
       pathRules: { handoff: readFileSync(join(dir, ".path-rules-handoff.json")), expectedCommit: sourceCommit },
-      fetchImpl: async (url, init) => { if (init.method === "GET") return { status: 404 }; served.set(decodeURIComponent(new URL(url).pathname.split("/").slice(3).join("/")), { body: init.body, type: init.headers["content-type"] }); return { ok: true }; },
+      fetchImpl: async (url, init) => { if (url.includes("list-type")) return { ok: true, text: async () => "" }; if (init.method === "GET") return { status: 404 }; served.set(decodeURIComponent(new URL(url).pathname.split("/").slice(3).join("/")), { body: init.body, type: init.headers["content-type"] }); return { ok: true }; },
     });
     const { items } = JSON.parse(readFileSync(join(dir, ".sitebrew/source-manifest.json"), "utf8"));
     const artifacts = ["replica-path-rules.json", "static-import.json"];

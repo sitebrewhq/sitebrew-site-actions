@@ -157,7 +157,7 @@ describe("uploader manifest", () => {
       await uploadDirectoryToR2({
         directory: dir, accountId: "a", bucket: "b", prefix: "p/", accessKeyId: "k", secretAccessKey: "s", sessionToken: "t",
         rawStatic, log() {},
-        fetchImpl: async (url, init) => { puts++; types[decodeURIComponent(new URL(url).pathname.split("/").slice(3).join("/"))] = init.headers["content-type"]; return { ok: true }; },
+        fetchImpl: async (url, init) => { if (url.includes("list-type")) return { ok: true, text: async () => "" }; puts++; types[decodeURIComponent(new URL(url).pathname.split("/").slice(3).join("/"))] = init.headers["content-type"]; return { ok: true }; },
       }).catch((e) => { e.puts = puts; throw e; });
       return types;
     } finally { rmSync(dir, { recursive: true, force: true }); }

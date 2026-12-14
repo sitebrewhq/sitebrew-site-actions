@@ -20,6 +20,7 @@ class Store {
   objects = new Map(); puts = [];
   fetch = async (url, init) => {
     const key = decodeURIComponent(new URL(url).pathname).replace(/^\/b\//, "");
+    if (url.includes("list-type")) return new Response("<ListBucketResult/>");
     if (init.method === "GET") return this.objects.has(key) ? new Response(this.objects.get(key), { headers: { etag: '"e"' } }) : new Response(null, { status: 404 });
     this.puts.push(key);
     if (this.failOn?.test(key)) return new Response("no", { status: 500 });

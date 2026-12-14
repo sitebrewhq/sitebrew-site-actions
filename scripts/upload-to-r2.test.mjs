@@ -72,6 +72,7 @@ test("upload sends exactly the workflow marker bytes", async () => {
       secretAccessKey: "SECRET",
       expectedMarker: marker,
       fetchImpl: async (url, options) => {
+        if (url.includes("list-type")) return { ok: true, text: async () => "<ListBucketResult></ListBucketResult>" };
         if (options.method === "GET") return { status: 404 };
         uploaded.push({ url, body: options.body });
         return { ok: true };
@@ -196,6 +197,7 @@ test("uploadDirectoryToR2 sends a singly-encoded path for diacritics filenames (
     await writeFile(join(dir, "čtvrtek.png"), "x");
     const calls = [];
     const fetchImpl = async (url) => {
+      if (url.includes("list-type")) return { ok: true, text: async () => "" };
       calls.push(url);
       return { ok: true, text: async () => "" };
     };
@@ -228,7 +230,8 @@ test("uploadDirectoryToR2 runs uploads concurrently instead of one at a time", a
 
     let inFlight = 0;
     let maxInFlight = 0;
-    const fetchImpl = async () => {
+    const fetchImpl = async (url) => {
+      if (url.includes("list-type")) return { ok: true, text: async () => "" };
       inFlight++;
       maxInFlight = Math.max(maxInFlight, inFlight);
       await new Promise((resolve) => setTimeout(resolve, 20));

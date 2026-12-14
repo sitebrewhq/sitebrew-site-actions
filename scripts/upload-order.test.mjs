@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { expectedBuildMarker, uploadDirectoryToR2, writeBuildMarker } from "./upload-to-r2.mjs";
 
 // A real conditional object store: snapshots have ETags and stale writes fail.
@@ -12,9 +12,23 @@ class S3 {
   serial = 0;
   before = async () => {};
   fetch = async (url, init) => {
-    const path = new URL(url).pathname;
+    const parsed = new URL(url);
+    const path = parsed.pathname;
     await this.before(path, init);
     const existing = this.objects.get(path);
+    if (init.method === "GET" && parsed.searchParams.has("list-type")) {
+      this.listed = (this.listed ?? 0) + 1;
+      if (this.denyList) return new Response("denied", { status: 403 });
+      const prefix = `${path}/${parsed.searchParams.get("prefix")}`;
+      const keys = [...this.objects.keys()].filter((k) => k.startsWith(prefix)).sort();
+      return new Response(`<ListBucketResult>${keys.map((k) => `<Key>${k.slice(path.length + 1).replace(/&/g, "&amp;")}</Key>`).join("")}</ListBucketResult>`);
+    }
+    if (init.method === "DELETE") {
+      this.puts.push({ path, status: 204, method: "DELETE" });
+      if (this.failDelete?.test(path)) return new Response("no", { status: 500 });
+      this.objects.delete(path);
+      return new Response(null, { status: 204 });
+    }
     if (init.method === "GET") {
       return existing
         ? new Response(existing.body, { headers: { etag: existing.etag } })
@@ -154,8 +168,9 @@ test("real CLI exits nonzero on file failure and zero when its marker loses a 41
       import { appendFileSync } from "node:fs";
       let reads = 0;
       globalThis.fetch = async (url, init) => {
+        if (url.includes("list-type")) return new Response("<ListBucketResult/>");
         if (init.method === "GET") {
-          if (++reads === 1) return new Response(null, { status: 404 });
+          if (++reads <= 2) return new Response(null, { status: 404 });
           return new Response(JSON.stringify({ runId: "11", runAttempt: "1" }), { headers: { etag: '"newer"' } });
         }
         if (url.endsWith("/build.json")) {
@@ -176,4 +191,95 @@ test("real CLI exits nonzero on file failure and zero when its marker loses a 41
       await assert.rejects(access(join(dir, "marker-attempt")));
     } else assert.match(result.stdout, /CAS lost race \(412\)[\s\S]*newer completed run kept/);
   }
+});
+
+// --- Stale object purge ---
+async function site(t, files, runId = "10", { raw = false } = {}) {
+  const dir = await mkdtemp(join(tmpdir(), "purge-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const marker = expectedBuildMarker({ sourceCommit: "a".repeat(40), runId, runAttempt: "1" });
+  await writeBuildMarker(dir, marker);
+  for (const [name, body] of Object.entries(files)) {
+    await mkdir(dirname(join(dir, name)), { recursive: true });
+    await writeFile(join(dir, name), body);
+  }
+  const pathRules = { handoff: Buffer.from(JSON.stringify({ sourceCommit: "a".repeat(40), sha256: null })), expectedCommit: "a".repeat(40) };
+  return (s3) => uploadDirectoryToR2({
+    directory: dir, expectedMarker: marker, accountId: "a", bucket: "b", prefix: "p/", rawStatic: raw, pathRules,
+    accessKeyId: "k", secretAccessKey: "s", fetchImpl: s3.fetch, log: () => {},
+  });
+}
+const keys = (s3) => [...s3.objects.keys()].sort();
+
+for (const raw of [false, true]) {
+  test(`deploy removes files the next build no longer has (${raw ? "raw" : "hugo"}), in PUT, DELETE, rules, marker order`, async (t) => {
+    const s3 = new S3();
+    s3.objects.set("/b/other/keep.txt", { body: Buffer.from("x"), etag: '"o"' });
+    s3.objects.set("/b/p/.sitebrew/custom.json", { body: Buffer.from("x"), etag: '"c"' });
+    await (await site(t, { "a.txt": "a", "b.txt": "b", "_redirects": "/x /y" }, "10", { raw }))(s3);
+    await (await site(t, { "a.txt": "a", "c.txt": "c" }, "11", { raw }))(s3);
+    assert.deepEqual(keys(s3).filter((k) => !k.includes(".sitebrew/")), ["/b/other/keep.txt", "/b/p/a.txt", "/b/p/c.txt"]);
+    assert.ok(s3.objects.has("/b/p/.sitebrew/custom.json"), "never deletes unreplaced .sitebrew keys");
+    assert.ok(s3.objects.has("/b/p/.sitebrew/replica-path-rules.json"));
+    assert.equal(s3.marker().runId, "11");
+    const order = s3.puts.map((p) => p.method === "DELETE" ? "D" : p.path.endsWith("build.json") ? "M" : p.path.endsWith("rules.json") ? "R" : "P").join("");
+    assert.match(order, /^P+RMP+D+RM$/);
+    assert.deepEqual(s3.puts.filter((p) => p.method === "DELETE").map((p) => p.path).sort(), ["/b/p/_redirects", "/b/p/b.txt"]);
+  });
+}
+
+test("failed PUT performs no deletion and keeps the previous marker", async (t) => {
+  const s3 = new S3();
+  await (await site(t, { "a.txt": "a", "b.txt": "b" }, "10"))(s3);
+  const fetch = s3.fetch;
+  s3.fetch = async (url, init) => url.endsWith("/c.txt") ? new Response("no", { status: 500 }) : fetch(url, init);
+  await assert.rejects((await site(t, { "a.txt": "a", "c.txt": "c" }, "11"))(s3), /answered 500/);
+  assert.ok(s3.objects.has("/b/p/b.txt"));
+  assert.equal(s3.marker().runId, "10");
+  assert.equal(s3.listed, 1, "only the first deploy listed");
+});
+
+test("failed DELETE fails the deployment before the marker is written", async (t) => {
+  const s3 = new S3();
+  await (await site(t, { "a.txt": "a", "b.txt": "b" }, "10"))(s3);
+  s3.failDelete = /b\.txt$/;
+  await assert.rejects((await site(t, { "a.txt": "a" }, "11"))(s3), /deleting stale p\/b\.txt answered 500/);
+  assert.equal(s3.marker().runId, "10");
+});
+
+test("a credential that cannot list fails instead of skipping the purge", async (t) => {
+  const s3 = new S3();
+  s3.denyList = true;
+  await assert.rejects((await site(t, { "a.txt": "a" }, "10"))(s3), /listing p\/ .*answered 403/);
+  assert.equal(s3.objects.has("/b/p/.sitebrew/build.json"), false);
+});
+
+test("a run older than the stored marker deletes nothing", async (t) => {
+  const s3 = new S3();
+  await (await site(t, { "a.txt": "a", "new.txt": "n" }, "11"))(s3);
+  await (await site(t, { "a.txt": "a" }, "10"))(s3);
+  assert.ok(s3.objects.has("/b/p/new.txt"));
+  assert.equal(s3.marker().runId, "11");
+  assert.equal(s3.puts.some((p) => p.method === "DELETE"), false);
+});
+
+test("listing is scoped to the prefix, paginated and sees XML-escaped keys", async (t) => {
+  const s3 = new S3();
+  const fetch = s3.fetch;
+  const seen = [];
+  s3.fetch = async (url, init) => {
+    const u = new URL(url);
+    if (u.searchParams.has("list-type")) {
+      seen.push(u.searchParams.get("prefix"));
+      if (!u.searchParams.has("continuation-token")) {
+        return new Response("<R><Key>p/a&amp;b.txt</Key><IsTruncated>true</IsTruncated><NextContinuationToken>t1</NextContinuationToken></R>");
+      }
+      assert.equal(u.searchParams.get("continuation-token"), "t1");
+      return new Response("<R><Key>p/z.txt</Key><IsTruncated>false</IsTruncated></R>");
+    }
+    return fetch(url, init);
+  };
+  await (await site(t, { "a.txt": "a" }, "10"))(s3);
+  assert.deepEqual(seen, ["p/", "p/"]);
+  assert.deepEqual(s3.puts.filter((p) => p.method === "DELETE").map((p) => p.path).sort(), ["/b/p/a%26b.txt", "/b/p/z.txt"]);
 });
