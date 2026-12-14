@@ -58,6 +58,32 @@ async function mintOidcToken(audience, fetchImpl = fetch) {
 }
 
 /**
+ * Makes an API-supplied value safe to print as data: control characters
+ * (incl. newlines, ESC) become visible escapes and `::` (workflow-command
+ * syntax) is broken up so it can never start a command.
+ */
+export function neutralise(value, max = 200) {
+  const text = String(value ?? "")
+    .slice(0, max)
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, (c) =>
+      c === "\n" ? "\\n" : c === "\r" ? "\\r" : c === "\t" ? "\\t" : `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`,
+    );
+  return text.replace(/::/g, ": :");
+}
+
+/** Lines describing where a failed canary run failed (empty for older APIs). */
+function failureLines({ run_url: runUrl, failed }) {
+  const lines = [];
+  if (typeof runUrl === "string" && runUrl) lines.push(`canary run: ${neutralise(runUrl, 500)}`);
+  const entries = Array.isArray(failed) ? failed.filter((e) => e && typeof e === "object") : [];
+  for (const { job, step } of entries) lines.push(`failed job: ${neutralise(job)} / step: ${neutralise(step)}`);
+  if (entries.length) {
+    lines.push(`::error::canary failed in job ${neutralise(entries[0].job)}, step ${neutralise(entries[0].step)}`);
+  }
+  return lines;
+}
+
+/**
  * `mintToken`/`fetchImpl`/`sleepImpl` are injectable the same way
  * `upload-to-r2.mjs`'s `uploadDirectoryToR2` injects `fetchImpl` — the true
  * I/O boundaries a test should mock, not this function's own control flow.
@@ -71,6 +97,7 @@ export async function waitForCandidateStatus({
   intervalMs = DEFAULT_INTERVAL_MS,
   maxAttempts = DEFAULT_MAX_ATTEMPTS,
   sleepImpl = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  log = console.log,
 }) {
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const token = await mintToken(audience, fetchImpl);
@@ -83,8 +110,12 @@ export async function waitForCandidateStatus({
       const detail = await response.text();
       throw new Error(`canary-status lookup for ${sha} answered ${response.status}: ${detail.slice(0, 300)}`);
     }
-    const { conclusion } = await response.json();
-    if (conclusion !== "pending") return conclusion;
+    const body = await response.json();
+    const { conclusion } = body;
+    if (conclusion !== "pending") {
+      if (conclusion !== "success") for (const line of failureLines(body ?? {})) log(line);
+      return conclusion;
+    }
     if (attempt < maxAttempts - 1) await sleepImpl(intervalMs);
   }
   return "timeout";

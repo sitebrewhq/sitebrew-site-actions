@@ -240,6 +240,11 @@ covers the tag-move + marker-commit half (an earlier version rewrote
 because it needed a `workflows` App permission nobody has granted, and the
 executor-token mint's own guard forbids requesting it regardless).
 
+When the canary run fails, the "Wait for canary" log prints the canary run URL
+and one line per failed job/step (plus an `::error::` annotation naming the
+first), as reported by `/v1/actions/canary-status`; look there for the failing
+job and step. Older API responses without these fields print nothing extra.
+
 A broken `promote.yml` fails loudly and leaves `stable` untouched — the
 fallback is the same manual repin every site repo used before this
 mechanism existed.
