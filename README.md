@@ -243,7 +243,11 @@ executor-token mint's own guard forbids requesting it regardless).
 When the canary run fails, the "Wait for canary" log prints the canary run URL
 and one line per failed job/step (plus an `::error::` annotation naming the
 first), as reported by `/v1/actions/canary-status`; look there for the failing
-job and step. Older API responses without these fields print nothing extra.
+job and step, plus any `messages` the API returns for a failed entry. The
+uploaders (`upload-to-r2.mjs`, `delete-from-r2.mjs`) emit their failure reason
+as a single `::error title=upload-to-r2::…` / `title=delete-from-r2` annotation
+(credentials and query strings redacted, at most 300 characters), which is where
+those `messages` come from. Older API responses without these fields print nothing extra.
 
 A broken `promote.yml` fails loudly and leaves `stable` untouched — the
 fallback is the same manual repin every site repo used before this

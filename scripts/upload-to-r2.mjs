@@ -18,6 +18,7 @@
  */
 
 import { createHash, createHmac } from "node:crypto";
+import { errorAnnotation } from "./error-annotation.mjs";
 import { lstat, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { extname, join, relative } from "node:path";
 import { PATH_RULES_ARTIFACT, resolveRulesForDeploy } from "./path-rules.mjs";
@@ -538,6 +539,7 @@ async function main() {
 if (import.meta.url === `file://${process.argv[1]}`) {
   main().catch((err) => {
     console.error(err.stack ?? String(err));
+    console.error(errorAnnotation("upload-to-r2", err));
     process.exit(1);
   });
 }

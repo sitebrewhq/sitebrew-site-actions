@@ -76,7 +76,10 @@ function failureLines({ run_url: runUrl, failed }) {
   const lines = [];
   if (typeof runUrl === "string" && runUrl) lines.push(`canary run: ${neutralise(runUrl, 500)}`);
   const entries = Array.isArray(failed) ? failed.filter((e) => e && typeof e === "object") : [];
-  for (const { job, step } of entries) lines.push(`failed job: ${neutralise(job)} / step: ${neutralise(step)}`);
+  for (const { job, step, messages } of entries) {
+    lines.push(`failed job: ${neutralise(job)} / step: ${neutralise(step)}`);
+    if (Array.isArray(messages)) for (const message of messages) lines.push(`  message: ${neutralise(message, 300)}`);
+  }
   if (entries.length) {
     lines.push(`::error::canary failed in job ${neutralise(entries[0].job)}, step ${neutralise(entries[0].step)}`);
   }

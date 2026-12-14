@@ -37,6 +37,7 @@ for (const name of ["build", "sitebrew"]) {
           mkdirSync(join(dir, ".site-actions", "scripts"), { recursive: true });
           copyFileSync(join(root, "scripts", "upload-to-r2.mjs"), join(dir, ".site-actions", "scripts", "upload-to-r2.mjs"));
           copyFileSync(join(root, "scripts", "path-rules.mjs"), join(dir, ".site-actions", "scripts", "path-rules.mjs"));
+          copyFileSync(join(root, "scripts", "error-annotation.mjs"), join(dir, ".site-actions", "scripts", "error-annotation.mjs"));
           writeFileSync(join(dir, ".path-rules-handoff.json"), JSON.stringify({ sourceCommit, sha256: null }) + "\n");
           // Run the workflow command and real CLI, replacing only the R2 transport.
           const transport = join(dir, "transport.mjs");
