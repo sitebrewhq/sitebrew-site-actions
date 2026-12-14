@@ -238,6 +238,8 @@ jobs:
         env:
           RAW_PREVIEW_PR: ${{ steps.raw_pr.outputs.number }}
           RAW_CANARY_SEGMENT: ${{ vars.RAW_CANARY_SEGMENT }}
+          # `enforce` makes the 301/CSP checks blocking; anything else is report-only.
+          RAW_CANARY_RULES_CHECK: ${{ vars.RAW_CANARY_RULES_CHECK }}
         run: node scripts/verify-raw-preview.mjs
 
       - name: Promote stable

@@ -153,9 +153,9 @@ test("raw preview gate checks an unfollowed 301 location and the document CSP fr
       ? new Response(null, { status: 301, headers: { location: pathRules.rules[0].to } })
       : new Response(html, { headers: { "content-type": "text/html", "content-security-policy": staticImport.csp["/index.html"] } });
   };
-  const input = { ...opts, manifest, pathRules, staticImport, fetchImpl };
+  const input = { ...opts, manifest, pathRules, staticImport, fetchImpl, rulesMode: "enforce", log: () => {} };
   assert.equal(await verifyRawPreview(input), 1);
-  assert.deepEqual(calls, [["https://h.example/index.html", "manual"], ["https://h.example/redirect-canary", "manual"]]);
+  assert.deepEqual(calls.slice(0, 3), [["https://h.example/index.html", "manual"], ["https://h.example/redirect-canary", "manual"], ["https://h.example/index.html", "manual"]]);
   for (const [label, mutate, pattern] of [
     ["missing CSP", (r) => { r.headers.delete("content-security-policy"); }, /content-security-policy/],
     ["wrong CSP", (r) => { r.headers.set("content-security-policy", "script-src 'none'"); }, /content-security-policy/],
@@ -169,4 +169,36 @@ test("raw preview gate checks an unfollowed 301 location and the document CSP fr
   }
   await assert.rejects(verifyRawPreview({ ...input, fetchImpl: async (url, init) => url.endsWith("redirect-canary")
     ? new Response(null, { status: 302, headers: { location: "/index.html" } }) : fetchImpl(url, init) }), /expected 301/);
+});
+
+test("raw preview groups: bytes/content-type always block; redirect/CSP block only with enforce, else warn", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const pathRules = JSON.parse(await readFile(join(fixtureDir, ".sitebrew/replica-path-rules.json")));
+  const staticImport = JSON.parse(await readFile(join(fixtureDir, ".sitebrew/static-import.json")));
+  const html = Buffer.from("html");
+  const manifest = { items: [{ path: "index.html", mime: "text/html", bytes: html.length, sha256: createHash("sha256").update(html).digest("hex") }] };
+  const mk = ({ body = html, csp = staticImport.csp["/index.html"], status = 301 } = {}) => async (url) =>
+    url.endsWith(pathRules.rules[0].from)
+      ? new Response(null, { status, headers: status === 301 ? { location: pathRules.rules[0].to } : {} })
+      : new Response(body, { headers: { "content-type": "text/html", ...(csp ? { "content-security-policy": csp } : {}) } });
+  const run = (fetchImpl, rulesMode) => {
+    const lines = [];
+    return verifyRawPreview({ ...opts, manifest, pathRules, staticImport, fetchImpl, rulesMode, log: (l) => lines.push(l) }).then((n) => ({ n, lines }));
+  };
+  for (const mode of ["enforce", "report", undefined]) {
+    await assert.rejects(run(mk({ body: Buffer.from("bad") }), mode), /sha256/, `group a fails in ${mode}`);
+  }
+  await assert.rejects(run(mk({ csp: null, status: 404 }), "enforce"), /content-security-policy[\s\S]*|expected 301/);
+  for (const mode of ["report", undefined, "yes"]) {
+    const { n, lines } = await run(mk({ csp: null, status: 404 }), mode);
+    assert.equal(n, 1);
+    assert.match(lines.join("\n"), /report-only/);
+    assert.equal(lines.filter((l) => l.startsWith("::warning")).length, 2);
+    assert.match(lines.join("\n"), /expected 301/);
+    assert.match(lines.join("\n"), /content-security-policy/);
+  }
+  for (const mode of ["enforce", "report"]) {
+    const { lines } = await run(mk(), mode);
+    assert.equal(lines.some((l) => l.includes("::warning")), false);
+  }
 });

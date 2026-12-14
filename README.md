@@ -342,10 +342,23 @@ includes the public artifacts and generated marker from the same raw tree.
    via `/canary-status` for **both** exact SHAs, then
    `scripts/verify-raw-preview.mjs` fetches every manifest path from the PR
    preview host (`staging-pr-<N>-<segment>.sitebrew.site`) and requires
-   SHA-256 and `Content-Type` to equal the manifest. It also checks the fixture's
-   exact CSP header and redirect status/Location from the public metadata artifacts.
-   The live canary CSP fixture is test-only and is not a site configuration.
-   Only then does `stable` move.
+   SHA-256 and `Content-Type` to equal the manifest (group a, always blocking).
+   It also checks the fixture's exact CSP header and redirect status/Location from
+   the public metadata artifacts (group b, see below). The live canary CSP fixture
+   is test-only and is not a site configuration. Only then does `stable` move.
+
+**Path-rule/CSP check modes.** Group (b) is controlled by the repository variable
+`RAW_CANARY_RULES_CHECK`. Default (unset or any value other than `enforce`) is
+**report-only**: the check still runs, failures are printed as `::warning::`
+annotations naming each failed check, the step succeeds and the log states the
+mode. With `RAW_CANARY_RULES_CHECK=enforce` a group (b) failure fails the step
+and `stable` stays put. The default is report-only because the platform does not
+yet serve them on the canary preview: the serving Worker applies path rules only
+to sites in `PATH_RULES_SITE_IDS(_STAGING)` (the canary site is not enrolled), it
+has no reader for `.sitebrew/static-import.json` so no CSP header is set, and
+`staging-pr-*.sitebrew.site` is answered by the production serving Worker, so both
+need a production platform release. A maintainer sets
+`RAW_CANARY_RULES_CHECK=enforce` once the platform serves both on the canary preview.
 
 Remaining one-time prerequisites (not verifiable from this repo): the repo
 variable `RAW_CANARY_SEGMENT` (the canary site's preview-host segment) must be
