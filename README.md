@@ -300,6 +300,37 @@ only the completion marker: an older run can overwrite shared-prefix content
 before its marker is skipped, so a retained marker alone does not prove a
 consistent site snapshot.
 
+### Path rules artifact (`.sitebrew/replica-path-rules.json`)
+
+Both modes (Hugo and raw static) transfer this file the same way, with one
+copier and one validator (`scripts/path-rules.mjs`, a port of the platform's
+`normalizeRedirectRules`/`serializeRedirectRules`; no platform code is imported).
+
+- **Transfer.** In the credential-free `build` job, after the build, the step
+  "Install path rules artifact" reads the file as a regular git blob of the
+  checkout commit (not the working tree), validates it and installs the bytes at
+  `public/.sitebrew/replica-path-rules.json`, discarding anything the site build
+  wrote there. Nothing else from `.sitebrew/` is copied. The source commit and
+  the SHA-256 of the installed document travel in `.path-rules-handoff.json`,
+  cached next to `public/`. The step's code is `scripts/path-rules.mjs` pasted
+  verbatim (a test fails on drift).
+- **Validation.** Regular file (no symlink, also not via a symlinked `.sitebrew`),
+  at most 64 KiB + envelope, exactly the keys `version` (1) and `rules`, rules
+  valid per the platform (paths, statuses, no duplicates/chains/cycles), and the
+  stored bytes equal `{"version":1,"rules":<serialize(normalize(rules))>}\n`.
+  The credentialed `deploy` job recomputes the commit and SHA-256 against the
+  handoff and validates the restored document again with this repository's
+  `scripts/upload-to-r2.mjs` only; any mismatch fails the deployment.
+- **Order.** Every content PUT completes, then
+  `sites/<prefix>/.sitebrew/replica-path-rules.json`, then the completion marker
+  `.sitebrew/build.json`. A failed content upload leaves both untouched.
+- **Fallback.** A commit without the artifact deploys the generated empty
+  document `{"version":1,"rules":[]}\n` in the same position, replacing a stale
+  one; the log says `generated empty document`, whereas a committed empty
+  document logs `committed-empty document`. A malformed artifact, a transfer or a
+  cache failure fails the deployment and never falls back to empty.
+- **Cleanup.** The preview cleanup list always includes the key.
+
 ### Raw static mode (native imports)
 
 **Marker contract (defined here; sitebrew-platform#977 must match it).** A
@@ -323,7 +354,7 @@ manifest the extension mapping applies.
 The internal manifest (source origin, full inventory) is verified but **not
 uploaded** to R2 and is not in the cleanup list. Raw mode always publishes
 `/.sitebrew/build.json`. If present, the root metadata artifacts
-`.sitebrew/replica-path-rules.json` and `.sitebrew/static-import.json` are
+`.sitebrew/replica-path-rules.json` (see above) and `.sitebrew/static-import.json` are
 validated and copied byte-for-byte to the corresponding public `/.sitebrew/`
 paths; other source `.sitebrew` files are not published. These two artifacts
 are public metadata and must not contain secrets. The PR-close cleanup list

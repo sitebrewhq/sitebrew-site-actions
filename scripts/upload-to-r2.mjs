@@ -20,6 +20,7 @@
 import { createHash, createHmac } from "node:crypto";
 import { lstat, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { extname, join, relative } from "node:path";
+import { PATH_RULES_ARTIFACT, resolveRulesForDeploy } from "./path-rules.mjs";
 
 const REGION = "auto";
 const SERVICE = "s3";
@@ -305,6 +306,7 @@ export async function uploadDirectoryToR2({
   sessionToken,
   expectedMarker,
   rawStatic = false,
+  pathRules,
   fetchImpl = fetch,
   log = console.log,
 }) {
@@ -339,7 +341,11 @@ export async function uploadDirectoryToR2({
   // Only these platform artifacts are public in raw mode. The inventory
   // exception above remains limited to .sitebrew/; static content stays strict.
   const publicArtifacts = new Set([BUILD_MARKER, ".sitebrew/replica-path-rules.json", ".sitebrew/static-import.json"]);
-  const toUpload = rawStatic ? files.filter((f) => !f.startsWith(".sitebrew/") || publicArtifacts.has(f)) : files;
+  // With `pathRules` the rules document is validated up front, kept out of the
+  // content batch and written after it (and before the marker).
+  const rules = pathRules ? resolveRulesForDeploy({ siteDir: directory, ...pathRules }) : null;
+  const toUpload = (rawStatic ? files.filter((f) => !f.startsWith(".sitebrew/") || publicArtifacts.has(f)) : files)
+    .filter((f) => !rules || f !== PATH_RULES_ARTIFACT);
   await runWithConcurrency(toUpload.filter((path) => path !== BUILD_MARKER), UPLOAD_CONCURRENCY, async (path) => {
     const body = await readFile(join(directory, path));
     if (manifest?.has(path) && (body.length !== manifest.get(path).bytes || hexHash(body) !== manifest.get(path).sha256)) {
@@ -363,6 +369,18 @@ export async function uploadDirectoryToR2({
     log(`uploaded ${key}`);
   });
 
+  if (rules) {
+    const key = `${prefix}${PATH_RULES_ARTIFACT}`;
+    const response = await s3Request({
+      url: `${endpoint}/${bucket}/${encodeUriPath(key)}`, body: rules.bytes, contentType: contentTypeFor(PATH_RULES_ARTIFACT),
+      accessKeyId, secretAccessKey, sessionToken, fetchImpl,
+    });
+    if (!response.ok) throw new Error(`uploading ${key} answered ${response.status}: ${(await response.text()).slice(0, 300)}`);
+    log(rules.source === "generated-empty"
+      ? `uploaded ${key} (generated empty document: the commit has no path-rules artifact)`
+      : `uploaded ${key} (${rules.source} document, sha256 ${rules.sha256})`);
+  }
+
   let markerUploaded = false;
   if (toUpload.includes(BUILD_MARKER)) {
     const body = await readFile(join(directory, BUILD_MARKER));
@@ -373,7 +391,7 @@ export async function uploadDirectoryToR2({
       contentType: contentTypeFor(BUILD_MARKER), accessKeyId, secretAccessKey, sessionToken, fetchImpl, log,
     });
   }
-  return { uploaded: toUpload.filter((path) => path !== BUILD_MARKER).length + Number(markerUploaded) };
+  return { uploaded: toUpload.filter((path) => path !== BUILD_MARKER).length + Number(Boolean(rules)) + Number(markerUploaded) };
 }
 
 async function main() {
@@ -388,6 +406,7 @@ async function main() {
     RAW_STATIC,
     EXPECTED_SOURCE_COMMIT,
     EXPECTED_IMAGE_DIGEST,
+    PATH_RULES_HANDOFF,
     GITHUB_RUN_ID,
     GITHUB_RUN_ATTEMPT,
     SITE_DIR = "public",
@@ -416,6 +435,11 @@ async function main() {
     await writeBuildMarker(SITE_DIR, marker);
   }
 
+  // The handoff written by the build job is mandatory: a cache or transfer
+  // failure must fail the deployment, never fall back to an empty document.
+  if (!PATH_RULES_HANDOFF) throw new Error("missing required env var PATH_RULES_HANDOFF");
+  const pathRules = { handoff: await readFile(PATH_RULES_HANDOFF), expectedCommit: EXPECTED_SOURCE_COMMIT };
+
   const result = await uploadDirectoryToR2({
     directory: SITE_DIR,
     accountId: R2_ACCOUNT_ID,
@@ -426,6 +450,7 @@ async function main() {
     sessionToken: R2_SESSION_TOKEN,
     expectedMarker: marker,
     rawStatic: RAW_STATIC === "true",
+    pathRules,
   });
   console.log(`done: ${result.uploaded} file(s) uploaded to ${R2_BUCKET}/${R2_PREFIX}`);
 }

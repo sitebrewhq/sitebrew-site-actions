@@ -60,7 +60,7 @@ for (const workflowName of ["build", "sitebrew"]) {
               mkdirSync(join(dir, "public", ".sitebrew"));
               writeFileSync(join(dir, "public", ".sitebrew", "build.json"), "site-owned");
             }
-            const expected = (enabled === "true" || existing ? ".sitebrew/build.json\n" : "") + "index.html\n";
+            const expected = (enabled === "true" || existing ? ".sitebrew/build.json\n" : "") + ".sitebrew/replica-path-rules.json\n" + "index.html\n";
             const output = join(dir, "output");
             const emitted = run(script(step(producer, "Emit build file list")), dir, buildTemp, output,
               { BUILD_MARKER_ENABLED: enabled });
@@ -185,7 +185,8 @@ for (const workflowName of ["build", "sitebrew"]) {
           const paths = Array.from({ length: count }, (_, i) =>
             `assets/${createHash("sha256").update(String(i)).digest("hex")}.css`);
           for (const path of paths) writeFileSync(join(dir, "public", path), "");
-          const expected = paths.length ? `${paths.sort().join("\n")}\n` : "";
+          // The deploy always writes the rules key, so the list is never empty.
+          const expected = `.sitebrew/replica-path-rules.json\n${paths.sort().map((path) => `${path}\n`).join("")}`;
           const encodedLength = gzipSync(expected).toString("base64").length;
           if (count >= 5000) assert.ok(encodedLength > 128 * 1024, "fixture must exceed a single Linux env string");
           if (count === 20000) {
@@ -207,7 +208,7 @@ for (const workflowName of ["build", "sitebrew"]) {
           const received = run(script(step(consumer, "Materialise build file list")), dir, cleanupTemp, output,
             { EXPECTED_SHA256: readFileSync(output, "utf8").trim().split("=")[1] });
           assert.equal(received.status, 0, received.stdout + received.stderr);
-          assert.match(received.stdout, new RegExp(`\\b${count} file\\(s\\) to delete`));
+          assert.match(received.stdout, new RegExp(`\\b${count + 1} file\\(s\\) to delete`));
           assert.equal(readFileSync(destination, "utf8"), expected);
         } finally {
           rmSync(dir, { recursive: true, force: true });

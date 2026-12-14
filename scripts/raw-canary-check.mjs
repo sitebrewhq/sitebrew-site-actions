@@ -34,12 +34,21 @@ export async function runRawCanary() {
     }
     assert.match(readFileSync(out, "utf8"), /^raw=true$/m);
 
-    const marker = expectedBuildMarker({ sourceCommit: "a".repeat(40), runId: "1", runAttempt: "1" });
+    // The rules artifact travels as a git blob of the checkout commit.
+    const git = (...args) => { const r = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: dir, encoding: "utf8" }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+    git("init", "-q"); git("add", "-A", "-f"); git("commit", "-q", "-m", "fixture");
+    const sourceCommit = git("rev-parse", "HEAD");
+    const install = spawnSync("bash", ["-e", "-o", "pipefail", "-c", stepScript("Install path rules artifact")], {
+      cwd: dir, env: { ...process.env, SOURCE_COMMIT: sourceCommit, SITE_DIR: "public", PATH_RULES_HANDOFF: ".path-rules-handoff.json" }, encoding: "utf8" });
+    assert.equal(install.status, 0, `install path rules: ${install.stderr}`);
+
+    const marker = expectedBuildMarker({ sourceCommit, runId: "1", runAttempt: "1" });
     await writeBuildMarker(join(dir, "public"), marker);
     const served = new Map();
     await uploadDirectoryToR2({
       directory: join(dir, "public"), accountId: "a", bucket: "b", prefix: "p/", accessKeyId: "k", secretAccessKey: "s", sessionToken: "t",
       rawStatic: true, expectedMarker: marker, log() {},
+      pathRules: { handoff: readFileSync(join(dir, ".path-rules-handoff.json")), expectedCommit: sourceCommit },
       fetchImpl: async (url, init) => { if (init.method === "GET") return { status: 404 }; served.set(decodeURIComponent(new URL(url).pathname.split("/").slice(3).join("/")), { body: init.body, type: init.headers["content-type"] }); return { ok: true }; },
     });
     const { items } = JSON.parse(readFileSync(join(dir, ".sitebrew/source-manifest.json"), "utf8"));
