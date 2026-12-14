@@ -135,9 +135,9 @@ describe("raw static workflow mode", () => {
       let r = sh(script(step(j, "Stage raw static tree")), dir, join(dir, "o"));
       assert.equal(r.status, 0, r.stderr);
       r = spawnSync("bash", ["-e", "-o", "pipefail", "-c", script(step(j, "Emit build file list"))], {
-        cwd: dir, env: { ...process.env, RUNNER_TEMP: temp, GITHUB_OUTPUT: join(dir, "o2") }, encoding: "utf8" });
+        cwd: dir, env: { ...process.env, RUNNER_TEMP: temp, GITHUB_OUTPUT: join(dir, "o2"), RAW_STATIC: "true", BUILD_MARKER_ENABLED: "false" }, encoding: "utf8" });
       assert.equal(r.status, 0, r.stderr);
-      assert.equal(readFileSync(join(temp, "cleanup-files.txt"), "utf8"), "index.html\n");
+      assert.equal(readFileSync(join(temp, "cleanup-files.txt"), "utf8"), ".sitebrew/build.json\nindex.html\n");
     });
   });
 });

@@ -30,7 +30,7 @@ on:
   workflow_call:
     inputs:
       build-marker:
-        description: "Emit and verify .sitebrew/build.json for public serving verification"
+        description: "Emit and verify .sitebrew/build.json (always enabled in raw static mode)"
         type: boolean
         default: false
       # Still real inputs, not removed: a caller may still pass these on
@@ -153,6 +153,47 @@ jobs:
           rm -rf public
           mkdir public
           cp -R static/. public/
+          node <<'NODE'
+          const fs = require("node:fs");
+          // Platform f41e2936: MAX_REDIRECT_RULES_BYTES plus the v1 envelope.
+          const limits = {
+            "replica-path-rules.json": 64 * 1024 + '{"version":1,"rules":}\n'.length,
+            "static-import.json": 1024 * 1024,
+          };
+          // Deliberately only the agreed top-level contract; extend here later.
+          function validArtifactShape(name, value) {
+            return value !== null && typeof value === "object" && !Array.isArray(value) &&
+              (name !== "replica-path-rules.json" || (value.version === 1 && Array.isArray(value.rules)));
+          }
+          const metadata = fs.lstatSync(".sitebrew", { throwIfNoEntry: false });
+          if (metadata && !metadata.isDirectory()) {
+            throw new Error(".sitebrew must be a regular directory, not a symlink");
+          }
+          for (const [name, limit] of Object.entries(limits)) {
+            const source = `.sitebrew/${name}`;
+            const stat = fs.lstatSync(source, { throwIfNoEntry: false });
+            if (!stat) continue;
+            if (!stat.isFile()) throw new Error(`${source} must be a regular file, not a symlink`);
+            if (stat.size > limit) throw new Error(`${source} exceeds ${limit} bytes`);
+            const fd = fs.openSync(source, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+            let bytes;
+            try {
+              if (!fs.fstatSync(fd).isFile()) throw new Error(`${source} must be a regular file`);
+              // Bound the read too, even if a file grows after lstat.
+              const buffer = Buffer.alloc(limit + 1);
+              let length = 0, count;
+              while (length < buffer.length && (count = fs.readSync(fd, buffer, length, buffer.length - length, null)) > 0) length += count;
+              if (length > limit) throw new Error(`${source} exceeds ${limit} bytes`);
+              bytes = buffer.subarray(0, length);
+            } finally { fs.closeSync(fd); }
+            let value;
+            try { value = JSON.parse(bytes.toString("utf8")); }
+            catch { throw new Error(`${source} is not valid JSON`); }
+            if (!validArtifactShape(name, value)) throw new Error(`${source} has an invalid top-level shape`);
+            fs.mkdirSync("public/.sitebrew", { recursive: true });
+            fs.writeFileSync(`public/${source}`, bytes);
+          }
+          NODE
           if [ -f .sitebrew/source-manifest.json ] && [ ! -L .sitebrew/source-manifest.json ]; then
             mkdir -p public/.sitebrew
             cp .sitebrew/source-manifest.json public/.sitebrew/source-manifest.json
@@ -358,7 +399,7 @@ jobs:
       - name: Upload site to R2
         id: upload
         # This separate runner cannot inherit processes left by the site build.
-        # When opted in, the reviewed uploader writes and verifies the marker.
+        # Raw mode always emits the marker; Hugo callers opt in.
         env:
           BUILD_MARKER_ENABLED: ${{ inputs.build-marker }}
           EXPECTED_SOURCE_COMMIT: ${{ github.sha }}
@@ -543,8 +584,51 @@ jobs:
           rm -rf public
           mkdir public
           cp -R static/. public/
-          # No manifest copy here: cleanup only needs the published key set, and
-          # the internal manifest is never uploaded.
+          node <<'NODE'
+          const fs = require("node:fs");
+          // Platform f41e2936: MAX_REDIRECT_RULES_BYTES plus the v1 envelope.
+          const limits = {
+            "replica-path-rules.json": 64 * 1024 + '{"version":1,"rules":}\n'.length,
+            "static-import.json": 1024 * 1024,
+          };
+          // Deliberately only the agreed top-level contract; extend here later.
+          function validArtifactShape(name, value) {
+            return value !== null && typeof value === "object" && !Array.isArray(value) &&
+              (name !== "replica-path-rules.json" || (value.version === 1 && Array.isArray(value.rules)));
+          }
+          const metadata = fs.lstatSync(".sitebrew", { throwIfNoEntry: false });
+          if (metadata && !metadata.isDirectory()) {
+            throw new Error(".sitebrew must be a regular directory, not a symlink");
+          }
+          for (const [name, limit] of Object.entries(limits)) {
+            const source = `.sitebrew/${name}`;
+            const stat = fs.lstatSync(source, { throwIfNoEntry: false });
+            if (!stat) continue;
+            if (!stat.isFile()) throw new Error(`${source} must be a regular file, not a symlink`);
+            if (stat.size > limit) throw new Error(`${source} exceeds ${limit} bytes`);
+            const fd = fs.openSync(source, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+            let bytes;
+            try {
+              if (!fs.fstatSync(fd).isFile()) throw new Error(`${source} must be a regular file`);
+              // Bound the read too, even if a file grows after lstat.
+              const buffer = Buffer.alloc(limit + 1);
+              let length = 0, count;
+              while (length < buffer.length && (count = fs.readSync(fd, buffer, length, buffer.length - length, null)) > 0) length += count;
+              if (length > limit) throw new Error(`${source} exceeds ${limit} bytes`);
+              bytes = buffer.subarray(0, length);
+            } finally { fs.closeSync(fd); }
+            let value;
+            try { value = JSON.parse(bytes.toString("utf8")); }
+            catch { throw new Error(`${source} is not valid JSON`); }
+            if (!validArtifactShape(name, value)) throw new Error(`${source} has an invalid top-level shape`);
+            fs.mkdirSync("public/.sitebrew", { recursive: true });
+            fs.writeFileSync(`public/${source}`, bytes);
+          }
+          NODE
+          if [ -f .sitebrew/source-manifest.json ] && [ ! -L .sitebrew/source-manifest.json ]; then
+            mkdir -p public/.sitebrew
+            cp .sitebrew/source-manifest.json public/.sitebrew/source-manifest.json
+          fi
       # Handed to `cleanup` as an artifact, not through `actions/cache` the
       # way `build` → `deploy` is: on a `pull_request: closed` event the
       # runner's cache is read-only (`Cache mode: read` in the job log — the
@@ -566,13 +650,21 @@ jobs:
         id: file-list
         env:
           BUILD_MARKER_ENABLED: ${{ inputs.build-marker }}
+          RAW_STATIC: ${{ steps.mode.outputs.raw }}
         run: |
           set -euo pipefail
           list="${RUNNER_TEMP}/cleanup-files.txt"
           {
-            (cd public && find . -type f | sed 's#^\./##')
+            (
+              cd public
+              if [ "${RAW_STATIC:-false}" = true ]; then
+                find . -type f ! -path './.sitebrew/source-manifest.json'
+              else
+                find . -type f
+              fi
+            ) | sed 's#^\./##'
             # Deploy adds this key after the build; include it before hashing.
-            if [ "${BUILD_MARKER_ENABLED:-false}" = true ]; then
+            if [ "${BUILD_MARKER_ENABLED:-false}" = true ] || [ "${RAW_STATIC:-false}" = true ]; then
               echo '.sitebrew/build.json'
             fi
           } | LC_ALL=C sort -u > "${list}"

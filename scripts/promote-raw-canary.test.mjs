@@ -36,7 +36,9 @@ test("pushRawCanary creates the raw branch from canary/promote, swaps in the fix
     assert.deepEqual(files, [
       ".github/workflows/build.yml",
       ".sitebrew/raw-static.json",
+      ".sitebrew/replica-path-rules.json",
       ".sitebrew/source-manifest.json",
+      ".sitebrew/static-import.json",
       "static/assets/blob.bin",
       "static/favicon.ico",
       "static/index.html",
@@ -136,4 +138,35 @@ test("previewHost builds the host and refuses a missing segment", () => {
   assert.equal(previewHost({ template: "staging-pr-{pr}-{segment}.sitebrew.site", pr: "7", segment: "abc" }), "staging-pr-7-abc.sitebrew.site");
   assert.throws(() => previewHost({ template: "t", pr: "7", segment: "" }), /RAW_CANARY_SEGMENT/);
   assert.throws(() => previewHost({ template: "t", pr: "x", segment: "a" }), /PR number/);
+});
+
+test("raw preview gate checks an unfollowed 301 location and the document CSP from fixtures", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const pathRules = JSON.parse(await readFile(join(fixtureDir, ".sitebrew/replica-path-rules.json")));
+  const staticImport = JSON.parse(await readFile(join(fixtureDir, ".sitebrew/static-import.json")));
+  const html = Buffer.from("html");
+  const manifest = { items: [{ path: "index.html", mime: "text/html", bytes: html.length, sha256: createHash("sha256").update(html).digest("hex") }] };
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    calls.push([url, init.redirect]);
+    return url.endsWith(pathRules.rules[0].from)
+      ? new Response(null, { status: 301, headers: { location: pathRules.rules[0].to } })
+      : new Response(html, { headers: { "content-type": "text/html", "content-security-policy": staticImport.csp["/index.html"] } });
+  };
+  const input = { ...opts, manifest, pathRules, staticImport, fetchImpl };
+  assert.equal(await verifyRawPreview(input), 1);
+  assert.deepEqual(calls, [["https://h.example/index.html", "manual"], ["https://h.example/redirect-canary", "manual"]]);
+  for (const [label, mutate, pattern] of [
+    ["missing CSP", (r) => { r.headers.delete("content-security-policy"); }, /content-security-policy/],
+    ["wrong CSP", (r) => { r.headers.set("content-security-policy", "script-src 'none'"); }, /content-security-policy/],
+    ["wrong location", (r) => { r.headers.set("location", "/wrong"); }, /expected 301 \+ location/],
+  ]) {
+    await assert.rejects(verifyRawPreview({ ...input, fetchImpl: async (url, init) => {
+      const response = await fetchImpl(url, init);
+      if ((label.includes("CSP") && url.endsWith("index.html")) || (label.includes("location") && url.endsWith("redirect-canary"))) mutate(response);
+      return response;
+    } }), pattern, label);
+  }
+  await assert.rejects(verifyRawPreview({ ...input, fetchImpl: async (url, init) => url.endsWith("redirect-canary")
+    ? new Response(null, { status: 302, headers: { location: "/index.html" } }) : fetchImpl(url, init) }), /expected 301/);
 });

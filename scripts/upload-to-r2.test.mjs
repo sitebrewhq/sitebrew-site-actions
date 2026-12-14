@@ -72,6 +72,7 @@ test("upload sends exactly the workflow marker bytes", async () => {
       secretAccessKey: "SECRET",
       expectedMarker: marker,
       fetchImpl: async (url, options) => {
+        if (options.method === "GET") return { status: 404 };
         uploaded.push({ url, body: options.body });
         return { ok: true };
       },

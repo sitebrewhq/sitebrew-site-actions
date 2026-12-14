@@ -1,0 +1,1 @@
+{"version":1,"rules":[{"from":"/redirect-canary","to":"/index.html","status":301}]}
