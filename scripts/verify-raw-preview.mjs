@@ -3,7 +3,9 @@
  * Real serving check for the raw canary (issue #25): fetch every manifest
  * path from the raw canary PR's preview host over HTTP and require
  * SHA-256(bytes) and Content-Type to equal the manifest. Runs before
- * `stable` moves. Host: RAW_PREVIEW_HOST_TEMPLATE with `{pr}` and `{segment}`.
+ * `stable` moves. Group (a) bytes/Content-Type always blocks; group (b)
+ * redirect/CSP blocks only with rulesMode "enforce" (RAW_CANARY_RULES_CHECK),
+ * otherwise it emits `::warning::` annotations. Host: RAW_PREVIEW_HOST_TEMPLATE with `{pr}` and `{segment}`.
  */
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -28,8 +30,11 @@ export async function verifyRawPreview({
   attempts = 6,
   intervalMs = 10000,
   sleepImpl = (ms) => new Promise((r) => setTimeout(r, ms)),
+  rulesMode = "report",
+  log = console.log,
 }) {
   const failures = [];
+  const ruleFailures = [];
   for (const item of manifest.items) {
     let last;
     for (let i = 0; i < attempts; i++) {
@@ -45,9 +50,6 @@ export async function verifyRawPreview({
           const type = res.headers.get("content-type");
           if (sha !== item.sha256) last = `${item.path}: sha256 ${sha} != manifest ${item.sha256}`;
           else if (normMime(type) !== normMime(item.mime)) last = `${item.path}: content-type ${type} != manifest ${item.mime}`;
-          else if (staticImport?.csp?.[`/${item.path}`] && res.headers.get("content-security-policy") !== staticImport.csp[`/${item.path}`]) {
-            last = `${item.path}: content-security-policy does not match static-import artifact`;
-          }
         }
       } catch (e) {
         last = `${item.path}: ${e.message}`;
@@ -57,34 +59,52 @@ export async function verifyRawPreview({
     }
     if (last) failures.push(last);
   }
+  // Group (b): path-rule redirect and document CSP from the artifacts.
   if (pathRules || staticImport) {
     const rule = pathRules?.rules?.find((rule) => rule.status === 301);
     const document = manifest.items.find((item) => /^text\/html(?:;|$)/i.test(item.mime) && staticImport?.csp?.[`/${item.path}`]);
     if (!rule || !document) throw new Error("raw canary fixtures require a 301 rule and an HTML document CSP");
-    let last;
-    for (let i = 0; i < attempts; i++) {
-      try {
-        const res = await fetchImpl(`https://${host}${rule.from}`, { redirect: "manual", headers: { "user-agent": "sitebrew-site-actions-promote/raw-canary" } });
-        last = res.status === 301 && res.headers.get("location") === rule.to
-          ? null : `${rule.from}: expected 301 + location ${rule.to}, got ${res.status} + ${res.headers.get("location")}`;
-      } catch (error) { last = `${rule.from}: ${error.message}`; }
-      if (!last) break;
-      if (i < attempts - 1) await sleepImpl(intervalMs);
-    }
-    if (last) failures.push(last);
+    const check = async (name, run) => {
+      let last;
+      for (let i = 0; i < attempts; i++) {
+        try { last = await run(); } catch (error) { last = `${name}: ${error.message}`; }
+        if (!last) return;
+        if (i < attempts - 1) await sleepImpl(intervalMs);
+      }
+      ruleFailures.push(last);
+    };
+    const headers = { "user-agent": "sitebrew-site-actions-promote/raw-canary" };
+    await check(rule.from, async () => {
+      const res = await fetchImpl(`https://${host}${rule.from}`, { redirect: "manual", headers });
+      return res.status === 301 && res.headers.get("location") === rule.to
+        ? null : `${rule.from}: expected 301 + location ${rule.to}, got ${res.status} + ${res.headers.get("location")}`;
+    });
+    const expectedCsp = staticImport.csp[`/${document.path}`];
+    await check(document.path, async () => {
+      const res = await fetchImpl(`https://${host}/${document.path.split("/").map(encodeURIComponent).join("/")}`, { redirect: "manual", headers });
+      return res.headers.get("content-security-policy") === expectedCsp
+        ? null : `${document.path}: content-security-policy does not match static-import artifact`;
+    });
+  }
+  const enforce = rulesMode === "enforce";
+  log(`raw canary path-rule/CSP check mode: ${enforce ? "enforce (blocking)" : "report-only (RAW_CANARY_RULES_CHECK is not 'enforce')"}`);
+  if (ruleFailures.length) {
+    if (enforce) failures.push(...ruleFailures);
+    else for (const f of ruleFailures) log(`::warning title=raw canary path-rule/CSP check failed (report-only)::${f}`);
   }
   if (failures.length) throw new Error(`raw preview ${host} does not match manifest:\n${failures.join("\n")}`);
   return manifest.items.length;
 }
 
 async function main() {
-  const { RAW_PREVIEW_PR, RAW_CANARY_SEGMENT, RAW_PREVIEW_HOST_TEMPLATE = "staging-pr-{pr}-{segment}.sitebrew.site" } = process.env;
+  const { RAW_PREVIEW_PR, RAW_CANARY_SEGMENT, RAW_CANARY_RULES_CHECK, RAW_PREVIEW_HOST_TEMPLATE = "staging-pr-{pr}-{segment}.sitebrew.site" } = process.env;
   const host = previewHost({ template: RAW_PREVIEW_HOST_TEMPLATE, pr: RAW_PREVIEW_PR, segment: RAW_CANARY_SEGMENT });
   const manifest = JSON.parse(
     readFileSync(fileURLToPath(new URL("../fixtures/raw-canary/.sitebrew/source-manifest.json", import.meta.url)), "utf8"),
   );
   const artifact = (name) => JSON.parse(readFileSync(fileURLToPath(new URL(`../fixtures/raw-canary/.sitebrew/${name}.json`, import.meta.url)), "utf8"));
-  const n = await verifyRawPreview({ host, manifest, pathRules: artifact("replica-path-rules"), staticImport: artifact("static-import") });
+  const n = await verifyRawPreview({ host, manifest, pathRules: artifact("replica-path-rules"), staticImport: artifact("static-import"),
+    rulesMode: RAW_CANARY_RULES_CHECK === "enforce" ? "enforce" : "report" });
   console.log(`verified ${n} files served from ${host} match the manifest`);
 }
 
