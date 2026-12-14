@@ -152,3 +152,23 @@ test("failed[].step with ::error:: and newline is printed neutralised", async ()
   assert.equal(logs[0], "failed job: j\\x1b[31m / step: x\\n: :error: :pwned");
   assert.equal(logs.filter((l) => l.startsWith("::error::")).length, 1);
 });
+
+test("failed entries print their messages, neutralised; absent messages leave output unchanged", async () => {
+  const run = async (failed) => {
+    const logs = [];
+    await waitForCandidateStatus({
+      apiBaseUrl: "https://api", audience: "a", sha: "s", maxAttempts: 1,
+      mintToken: async () => "t",
+      fetchImpl: async () => ({ ok: true, json: async () => ({ conclusion: "failure", failed }) }),
+      log: (line) => logs.push(line),
+    });
+    return logs;
+  };
+  const withMessages = await run([{ job: "deploy / deploy", step: "Upload site to R2", messages: ["uploading k answered 403\n::warning::pwned"] }]);
+  assert.ok(withMessages.includes("failed job: deploy / deploy / step: Upload site to R2"));
+  const msg = withMessages.find((l) => l.includes("pwned"));
+  assert.equal(msg, "  message: uploading k answered 403\\n: :warning: :pwned");
+  assert.ok(withMessages.every((l) => !l.includes("\n") && !l.startsWith("::warning")));
+  const without = await run([{ job: "j", step: "s" }]);
+  assert.deepEqual(without, ["failed job: j / step: s", "::error::canary failed in job j, step s"]);
+});

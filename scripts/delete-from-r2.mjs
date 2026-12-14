@@ -21,6 +21,7 @@
  */
 
 import { createHash, createHmac } from "node:crypto";
+import { errorAnnotation } from "./error-annotation.mjs";
 import { readdir, readFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 
@@ -205,6 +206,7 @@ async function main() {
 if (import.meta.url === `file://${process.argv[1]}`) {
   main().catch((err) => {
     console.error(err.stack ?? String(err));
+    console.error(errorAnnotation("delete-from-r2", err));
     process.exit(1);
   });
 }
