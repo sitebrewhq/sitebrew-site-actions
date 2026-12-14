@@ -51,6 +51,7 @@ for (const name of ["build", "sitebrew"]) {
               syncBuiltinESMExports();
             }
             globalThis.fetch = async (url, options) => {
+              if (url.includes("list-type")) return { ok: true, text: async () => "<ListBucketResult></ListBucketResult>" };
               if (options.method === "GET") return { status: 404 };
               appendFileSync("uploaded.jsonl", JSON.stringify({ url, body: options.body.toString("base64") }) + "\\n");
               return { ok: true };

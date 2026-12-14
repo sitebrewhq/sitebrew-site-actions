@@ -171,6 +171,11 @@ function encodeUriPath(path) {
   return path.split("/").map(encodeUriSegment).join("/");
 }
 
+function canonicalQueryString(query) {
+  return Object.keys(query).sort()
+    .map((name) => `${encodeUriSegment(name)}=${encodeUriSegment(String(query[name]))}`).join("&");
+}
+
 /**
  * The canonical-request / string-to-sign / derived-key steps AWS documents,
  * applied to one fixed PUT — factored out from `putObject` so a test can
@@ -185,8 +190,9 @@ function encodeUriPath(path) {
  * disagrees with the one `fetch` actually puts on the wire and breaking
  * the signature for any key outside plain ASCII.
  */
-export function signPutRequest({ url, body, contentType, accessKeyId, secretAccessKey, sessionToken, now = new Date(), method = "PUT", conditions = {} }) {
+export function signPutRequest({ url, body, contentType, accessKeyId, secretAccessKey, sessionToken, now = new Date(), method = "PUT", conditions = {}, query = {} }) {
   const { hostname, pathname } = new URL(url);
+  const canonicalQuery = canonicalQueryString(query);
   const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
   const dateStamp = amzDate.slice(0, 8);
   const payloadHash = hexHash(body);
@@ -207,7 +213,7 @@ export function signPutRequest({ url, body, contentType, accessKeyId, secretAcce
   const canonicalRequest = [
     method,
     pathname,
-    "",
+    canonicalQuery,
     canonicalHeaders,
     signedHeaders,
     payloadHash,
@@ -234,6 +240,72 @@ export function signPutRequest({ url, body, contentType, accessKeyId, secretAcce
 async function s3Request({ fetchImpl, method = "PUT", ...options }) {
   const { headers } = signPutRequest({ ...options, method });
   return fetchImpl(options.url, { method, ...(method === "PUT" ? { body: options.body } : {}), headers });
+}
+
+function xmlUnescape(text) {
+  return text.replace(/&(lt|gt|quot|apos|amp|#x[0-9a-fA-F]+|#[0-9]+);/g, (_, e) => {
+    if (e === "lt") return "<";
+    if (e === "gt") return ">";
+    if (e === "quot") return '"';
+    if (e === "apos") return "'";
+    if (e === "amp") return "&";
+    return String.fromCodePoint(e[1] === "x" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10));
+  });
+}
+
+/** List every key under exactly `prefix` (ListObjectsV2, all pages) with the deploy credential. */
+async function listPrefix({ endpoint, bucket, prefix, fetchImpl, ...credential }) {
+  const keys = [];
+  let token;
+  do {
+    const query = { "list-type": "2", prefix, ...(token ? { "continuation-token": token } : {}) };
+    const url = `${endpoint}/${bucket}?${canonicalQueryString(query)}`;
+    const response = await s3Request({ url, query, method: "GET", body: Buffer.alloc(0), fetchImpl, ...credential });
+    if (!response.ok) {
+      throw new Error(`listing ${prefix} to remove stale objects answered ${response.status}; the deploy credential must be able to list its prefix`);
+    }
+    const xml = await response.text();
+    for (const match of xml.matchAll(/<Key>([\s\S]*?)<\/Key>/g)) keys.push(xmlUnescape(match[1]));
+    token = /<IsTruncated>true<\/IsTruncated>/.test(xml)
+      ? xmlUnescape(/<NextContinuationToken>([\s\S]*?)<\/NextContinuationToken>/.exec(xml)?.[1] ?? "")
+      : undefined;
+    if (token === "") throw new Error(`listing ${prefix} was truncated without a continuation token`);
+  } while (token);
+  return keys;
+}
+
+/**
+ * Delete objects under `prefix` that the current build does not contain.
+ * Never touches `.sitebrew/` keys or anything outside `prefix`. A run older
+ * than the stored marker deletes nothing (same comparison as the marker write).
+ */
+async function purgeStale({ endpoint, bucket, prefix, keep, candidate, log, fetchImpl, ...credential }) {
+  if (candidate) {
+    const markerUrl = `${endpoint}/${bucket}/${encodeUriPath(`${prefix}${BUILD_MARKER}`)}`;
+    const current = await s3Request({ url: markerUrl, method: "GET", body: Buffer.alloc(0), fetchImpl, ...credential });
+    if (current.ok) {
+      const existing = JSON.parse(await current.text());
+      if ((existing.runId !== undefined || existing.runAttempt !== undefined) && compareRuns(candidate, existing) <= 0) {
+        log("stale-object purge skipped: a same or newer run already completed");
+        return 0;
+      }
+    } else if (current.status !== 404) {
+      throw new Error(`reading build marker answered ${current.status}`);
+    }
+  }
+  const stale = (await listPrefix({ endpoint, bucket, prefix, fetchImpl, ...credential }))
+    .filter((key) => key.startsWith(prefix) && !key.startsWith(`${prefix}.sitebrew/`) && !keep.has(key));
+  await runWithConcurrency(stale, UPLOAD_CONCURRENCY, async (key) => {
+    const response = await s3Request({
+      url: `${endpoint}/${bucket}/${encodeUriPath(key)}`, method: "DELETE", body: Buffer.alloc(0),
+      contentType: "application/octet-stream", fetchImpl, ...credential,
+    });
+    if (!response.ok && response.status !== 404) {
+      throw new Error(`deleting stale ${key} answered ${response.status}: ${(await response.text()).slice(0, 300)}`);
+    }
+    log(`deleted stale ${key}`);
+  });
+  return stale.length;
 }
 
 /** CAS is retried only after re-reading and comparing the winning run. */
@@ -367,6 +439,14 @@ export async function uploadDirectoryToR2({
       throw new Error(`uploading ${key} answered ${response.status}: ${detail.slice(0, 300)}`);
     }
     log(`uploaded ${key}`);
+  });
+
+  // Deletions come after every content PUT and before the rules document and
+  // marker, so a failed purge fails the deployment with the old marker intact.
+  await purgeStale({
+    endpoint, bucket, prefix, log, fetchImpl, accessKeyId, secretAccessKey, sessionToken,
+    keep: new Set(toUpload.map((path) => `${prefix}${path}`)),
+    candidate: expectedMarker && JSON.parse(expectedMarker).runId !== undefined ? JSON.parse(expectedMarker) : null,
   });
 
   if (rules) {

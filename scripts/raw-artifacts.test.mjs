@@ -98,7 +98,7 @@ test("raw artifact upload accepts metadata outside inventory while still rejecti
   const uploaded = new Map();
   const upload = () => uploadDirectoryToR2({
     directory: join(dir, "public"), rawStatic: true, accountId: "a", bucket: "b", prefix: "p/", accessKeyId: "k", secretAccessKey: "s", log() {},
-    fetchImpl: async (url, init) => { uploaded.set(new URL(url).pathname.split("/p/")[1], init.body); return new Response(null, { status: 200 }); },
+    fetchImpl: async (url, init) => { if (url.includes("list-type")) return new Response("<ListBucketResult/>"); uploaded.set(new URL(url).pathname.split("/p/")[1], init.body); return new Response(null, { status: 200 }); },
   });
   await upload();
   assert.deepEqual([...uploaded.keys()].sort(), [".sitebrew/replica-path-rules.json", ".sitebrew/static-import.json", "index.html"]);
