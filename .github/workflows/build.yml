@@ -72,12 +72,29 @@ on:
 jobs:
   build:
     if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.action != 'closed')
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: [self-hosted, linux, x64, railway]
     permissions:
       contents: read
     outputs:
       raw: ${{ steps.mode.outputs.raw }}
     steps:
+      # Self-hosted Railway runners ship no npm and no guaranteed Node.js, and
+      # callers only allow platform-allowlisted actions, so Node.js is installed
+      # by a checksum-verified `run:` step into the per-job RUNNER_TEMP (the
+      # runner clears it at job start; it is also removed first here).
+      - name: Install Node.js (checksum-pinned)
+        env:
+          NODE_VERSION: "22.24.0"
+          NODE_SHA256: d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/node" "$RUNNER_TEMP/node.tar.xz"
+          curl -fsSL -o "$RUNNER_TEMP/node.tar.xz" "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz"
+          printf '%s  %s\n' "$NODE_SHA256" "$RUNNER_TEMP/node.tar.xz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/node"
+          tar -xJf "$RUNNER_TEMP/node.tar.xz" -C "$RUNNER_TEMP/node" --strip-components=1
+          rm -f "$RUNNER_TEMP/node.tar.xz"
+          echo "$RUNNER_TEMP/node/bin" >> "$GITHUB_PATH"
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.2
       - name: Detect raw static mode
@@ -122,9 +139,8 @@ jobs:
       # `tailwindcss` CLI on PATH as of Hugo v0.161.0 — the standalone binary
       # is no longer supported) needs `node_modules` installed before `hugo`
       # runs. A plain `run:` step rather than `actions/setup-node`
-      # deliberately: this repo's other steps already call bare `node -e`
-      # with no setup-node action, proving Node ships on this runner image
-      # already, and a caller repo's selected-actions allowlist gates every
+      # deliberately: Node comes from this job's checksum-pinned install step
+      # above (the Railway runner has no npm), and a caller repo's selected-actions allowlist gates every
       # action used *inside* this reusable workflow (see README /
       # `actions/cache` switch) — a new action here would mean a fleet-wide
       # allowlist rollout for a step most sites never exercise.
@@ -437,7 +453,7 @@ jobs:
 
   deploy:
     needs: build
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: [self-hosted, linux, x64, railway]
     permissions:
       contents: read
       # The one thing this job needs that the build job must not have:
@@ -451,6 +467,23 @@ jobs:
       # run — a production push never reaches that step.
       pull-requests: write
     steps:
+      # Self-hosted Railway runners ship no npm and no guaranteed Node.js, and
+      # callers only allow platform-allowlisted actions, so Node.js is installed
+      # by a checksum-verified `run:` step into the per-job RUNNER_TEMP (the
+      # runner clears it at job start; it is also removed first here).
+      - name: Install Node.js (checksum-pinned)
+        env:
+          NODE_VERSION: "22.24.0"
+          NODE_SHA256: d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/node" "$RUNNER_TEMP/node.tar.xz"
+          curl -fsSL -o "$RUNNER_TEMP/node.tar.xz" "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz"
+          printf '%s  %s\n' "$NODE_SHA256" "$RUNNER_TEMP/node.tar.xz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/node"
+          tar -xJf "$RUNNER_TEMP/node.tar.xz" -C "$RUNNER_TEMP/node" --strip-components=1
+          rm -f "$RUNNER_TEMP/node.tar.xz"
+          echo "$RUNNER_TEMP/node/bin" >> "$GITHUB_PATH"
       - name: Resolve this run's target stage
         id: resolve-stage
         env:
@@ -732,12 +765,29 @@ jobs:
   # only) — only `cleanup` combined untrusted code with a live credential.
   cleanup-build:
     if: github.event_name == 'pull_request' && github.event.action == 'closed'
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: [self-hosted, linux, x64, railway]
     permissions:
       contents: read
     outputs:
       file-list-sha256: ${{ steps.file-list.outputs.sha256 }}
     steps:
+      # Self-hosted Railway runners ship no npm and no guaranteed Node.js, and
+      # callers only allow platform-allowlisted actions, so Node.js is installed
+      # by a checksum-verified `run:` step into the per-job RUNNER_TEMP (the
+      # runner clears it at job start; it is also removed first here).
+      - name: Install Node.js (checksum-pinned)
+        env:
+          NODE_VERSION: "22.24.0"
+          NODE_SHA256: d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/node" "$RUNNER_TEMP/node.tar.xz"
+          curl -fsSL -o "$RUNNER_TEMP/node.tar.xz" "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz"
+          printf '%s  %s\n' "$NODE_SHA256" "$RUNNER_TEMP/node.tar.xz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/node"
+          tar -xJf "$RUNNER_TEMP/node.tar.xz" -C "$RUNNER_TEMP/node" --strip-components=1
+          rm -f "$RUNNER_TEMP/node.tar.xz"
+          echo "$RUNNER_TEMP/node/bin" >> "$GITHUB_PATH"
       - name: Checkout PR head
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.2
         with:
@@ -904,11 +954,28 @@ jobs:
 
   cleanup:
     needs: cleanup-build
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: [self-hosted, linux, x64, railway]
     permissions:
       contents: read
       id-token: write
     steps:
+      # Self-hosted Railway runners ship no npm and no guaranteed Node.js, and
+      # callers only allow platform-allowlisted actions, so Node.js is installed
+      # by a checksum-verified `run:` step into the per-job RUNNER_TEMP (the
+      # runner clears it at job start; it is also removed first here).
+      - name: Install Node.js (checksum-pinned)
+        env:
+          NODE_VERSION: "22.24.0"
+          NODE_SHA256: d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/node" "$RUNNER_TEMP/node.tar.xz"
+          curl -fsSL -o "$RUNNER_TEMP/node.tar.xz" "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz"
+          printf '%s  %s\n' "$NODE_SHA256" "$RUNNER_TEMP/node.tar.xz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/node"
+          tar -xJf "$RUNNER_TEMP/node.tar.xz" -C "$RUNNER_TEMP/node" --strip-components=1
+          rm -f "$RUNNER_TEMP/node.tar.xz"
+          echo "$RUNNER_TEMP/node/bin" >> "$GITHUB_PATH"
       # Same two-signal resolution as the `deploy` job's own step of the same
       # name — see that one for the full design comment. Duplicated rather
       # than factored out because this workflow has no internal composite
