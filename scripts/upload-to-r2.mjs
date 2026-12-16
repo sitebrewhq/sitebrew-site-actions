@@ -191,7 +191,7 @@ function canonicalQueryString(query) {
  * disagrees with the one `fetch` actually puts on the wire and breaking
  * the signature for any key outside plain ASCII.
  */
-export function signPutRequest({ url, body, contentType, accessKeyId, secretAccessKey, sessionToken, now = new Date(), method = "PUT", conditions = {}, query = {} }) {
+export function signPutRequest({ url, body, contentType, accessKeyId, secretAccessKey, sessionToken, now = new Date(), method = "PUT", conditions = {}, query = {}, extraHeaders = {} }) {
   const { hostname, pathname } = new URL(url);
   const canonicalQuery = canonicalQueryString(query);
   const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
@@ -200,6 +200,7 @@ export function signPutRequest({ url, body, contentType, accessKeyId, secretAcce
 
   const headers = {
     ...conditions,
+    ...extraHeaders,
     host: hostname,
     "content-length": String(body.length),
     "content-type": contentType,
@@ -283,7 +284,7 @@ async function listPrefix({ endpoint, bucket, prefix, fetchImpl, ...credential }
 async function purgeStale({ endpoint, bucket, prefix, keep, candidate, log, fetchImpl, ...credential }) {
   if (candidate) {
     const markerUrl = `${endpoint}/${bucket}/${encodeUriPath(`${prefix}${BUILD_MARKER}`)}`;
-    const current = await s3Request({ url: markerUrl, method: "GET", body: Buffer.alloc(0), fetchImpl, ...credential });
+    const current = await s3Request({ url: markerUrl, method: "GET", body: Buffer.alloc(0), extraHeaders: IDENTITY_ENCODING, fetchImpl, ...credential });
     if (current.ok) {
       const existing = JSON.parse(await current.text());
       if ((existing.runId !== undefined || existing.runAttempt !== undefined) && compareRuns(candidate, existing) <= 0) {
@@ -309,16 +310,27 @@ async function purgeStale({ endpoint, bucket, prefix, keep, candidate, log, fetc
   return stale.length;
 }
 
+/** Ask for an uncompressed marker so the ETag is not weakened in transit. */
+const IDENTITY_ENCODING = { "accept-encoding": "identity" };
+
+/** R2 compares If-Match strongly: drop a weak prefix; anything but a quoted string is rejected. */
+export function strongEtag(etag) {
+  const value = etag?.startsWith("W/") ? etag.slice(2) : etag;
+  return typeof value === "string" && /^"[^"]*"$/.test(value) ? value : null;
+}
+
 /** CAS is retried only after re-reading and comparing the winning run. */
 async function publishMarker({ body, ordered, log, ...request }) {
   const candidate = ordered ? JSON.parse(body) : null;
+  let rejected; // ETag of the last read whose write answered 412
   for (let attempt = 0; attempt < 16; attempt++) {
-    const current = await s3Request({ ...request, method: "GET", body: Buffer.alloc(0) });
-    let conditions;
+    const current = await s3Request({ ...request, method: "GET", body: Buffer.alloc(0), extraHeaders: IDENTITY_ENCODING });
+    let conditions, received = null;
     if (current.status === 404) conditions = { "if-none-match": "*" };
     else {
       if (!current.ok) throw new Error(`reading build marker answered ${current.status}`);
-      const etag = current.headers.get("etag");
+      received = current.headers.get("etag");
+      const etag = strongEtag(received);
       if (!etag) throw new Error("build marker read has no ETag; refusing unconditional write");
       if (candidate) {
         const existing = JSON.parse(await current.text());
@@ -335,6 +347,14 @@ async function publishMarker({ body, ordered, log, ...request }) {
     }
     const response = await s3Request({ ...request, body, conditions });
     if (response.status === 412) {
+      const sent = conditions["if-match"];
+      log(sent === undefined
+        ? "build marker write answered 412; condition sent: if-none-match: *"
+        : `build marker write answered 412; condition sent: if-match, ETag received: ${received}, ETag sent: ${sent}`);
+      if (sent !== undefined && rejected === sent) {
+        throw new Error(`build marker precondition rejected for an unchanged object (ETag ${sent} read twice, both writes answered 412); not retrying`);
+      }
+      rejected = sent;
       log("build marker CAS lost race (412); re-reading completed run before retry");
       continue;
     }
