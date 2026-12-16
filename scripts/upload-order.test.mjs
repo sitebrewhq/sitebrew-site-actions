@@ -30,12 +30,13 @@ class S3 {
       return new Response(null, { status: 204 });
     }
     if (init.method === "GET") {
+      this.gets = (this.gets ?? []).concat(init.headers);
       return existing
-        ? new Response(existing.body, { headers: { etag: existing.etag } })
+        ? new Response(existing.body, { headers: { etag: this.weak ? `W/${existing.etag}` : existing.etag } })
         : new Response(null, { status: 404 });
     }
     if ((init.headers["if-none-match"] === "*" && existing) ||
-        (init.headers["if-match"] && init.headers["if-match"] !== existing?.etag)) {
+        (init.headers["if-match"] && init.headers["if-match"] !== existing?.etag)) { // strong comparison, as R2 does
       this.puts.push({ path, status: 412 });
       return new Response(null, { status: 412 });
     }
@@ -134,6 +135,46 @@ for (const initial of [false, true]) {
     });
   }
 }
+
+test("weak ETag on read is sent strong; marker GET asks for identity encoding", async (t) => {
+  const s3 = new S3(), run = await fixture(t, "10");
+  await (await fixture(t, "9")).upload(s3);
+  s3.weak = true;
+  await run.upload(s3);
+  assert.equal(s3.marker().runId, "10");
+  assert.ok(s3.gets.length > 0 && s3.gets.every((h) => h["accept-encoding"] === "identity"));
+  assert.match(s3.gets[0].authorization, /SignedHeaders=[^ ]*accept-encoding/);
+});
+
+test("unchanged-ETag double 412 fails distinctly after two attempts", async (t) => {
+  const s3 = new S3(), run = await fixture(t, "10");
+  await (await fixture(t, "9")).upload(s3);
+  let markerPuts = 0;
+  const base = s3.fetch;
+  s3.fetch = async (url, init) => {
+    if (init.method === "PUT" && url.endsWith("/build.json")) { markerPuts++; return new Response(null, { status: 412 }); }
+    return base(url, init);
+  };
+  await assert.rejects(run.upload(s3), /precondition rejected for an unchanged object/);
+  assert.equal(markerPuts, 2);
+  assert.match(run.logs.join("\n"), /condition sent: if-match, ETag received: "\d+", ETag sent: "\d+"/);
+});
+
+test("changed-ETag 412 is retried", async (t) => {
+  const s3 = new S3(), run = await fixture(t, "10");
+  await (await fixture(t, "8")).upload(s3);
+  let bumped = 0;
+  const base = s3.fetch;
+  s3.fetch = async (url, init) => {
+    if (init.method === "PUT" && url.endsWith("/build.json") && bumped++ < 2) {
+      s3.objects.get("/b/p/.sitebrew/build.json").etag = `"bump${bumped}"`;
+    }
+    return base(url, init);
+  };
+  await run.upload(s3);
+  assert.equal(s3.marker().runId, "10");
+  assert.equal(bumped, 3);
+});
 
 test("rerun attempts are ordered numerically without overriding newer run IDs", async (t) => {
   const s3 = new S3();

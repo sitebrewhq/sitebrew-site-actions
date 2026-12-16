@@ -319,7 +319,9 @@ or lower tuple preserves the existing ordered marker, so re-running an older
 run no longer overwrites a marker with a higher run ID. For rollback, create a
 **new run for the intended revision**, using the platform's rollback flow;
 re-running the old run is not a rollback mechanism. A new run still does not
-guarantee marker publication or whole-site consistency.
+guarantee marker publication or whole-site consistency. The marker is read
+uncompressed, and a weak ETag (`W/"…"`) is sent to `If-Match` in its strong form,
+because R2 compares `If-Match` strongly.
 
 **Marker order is not evidence that the marker holds the newest revision.**
 Revision evidence requires `marker.sourceCommit` to equal the merge/checkout
