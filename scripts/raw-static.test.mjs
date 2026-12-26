@@ -181,18 +181,35 @@ describe("uploader manifest", () => {
     const t = await run({ items: good() });
     assert.ok(!(".sitebrew/source-manifest.json" in t));
   });
-  test("manifest present: unlisted file fails before any upload", async () => {
-    const items = good().slice(0, 1); // index.html unlisted
-    await assert.rejects(run({ items }), (e) => e.puts === 0 && /not listed/.test(e.message));
+  test("unlisted file uploads with the extension type", async () => {
+    const t = await run({ items: good().slice(0, 1) });
+    assert.equal(t["index.html"], "text/html; charset=utf-8");
+    assert.equal(t["favicon.ico"], "image/vnd.microsoft.icon");
+    const u = await run({ items: good().slice(1), files: { "extra.css": "a" } });
+    assert.equal(u["extra.css"], "text/css; charset=utf-8");
+  });
+  test("manifest entry for a missing file is ignored", async () => {
+    const items = good(); items.push({ path: "gone.txt", mime: "text/plain", bytes: 0, sha256: sha("") });
+    const t = await run({ items });
+    assert.ok(!("gone.txt" in t));
+  });
+  test("bytes/sha256 mismatch still uploads with manifest mime", async () => {
+    const items = good(); items[0].bytes += 1; items[1].sha256 = "0".repeat(64);
+    const t = await run({ items });
+    assert.equal(t["favicon.ico"], "image/vnd.microsoft.icon");
+    assert.equal(t["index.html"], "text/html");
+  });
+  test("items with only path + mime are accepted", async () => {
+    const t = await run({ items: [{ path: "favicon.ico", mime: "image/png" }] });
+    assert.equal(t["favicon.ico"], "image/png");
   });
   test("manifest is ignored outside raw mode", async () => {
     const t = await run({ items: good(), rawStatic: false });
     assert.equal(t["favicon.ico"], "image/x-icon");
   });
   for (const [name, mutate] of [
-    ["bytes mismatch", (i) => { i[0].bytes += 1; }],
-    ["sha256 mismatch", (i) => { i[1].sha256 = "0".repeat(64); }],
-    ["missing file", (i) => { i.push({ path: "gone.txt", mime: "text/plain", bytes: 0, sha256: sha("") }); }],
+    ["invalid bytes", (i) => { i[0].bytes = -1; }],
+    ["invalid sha256", (i) => { i[1].sha256 = "zz"; }],
     ["bad path", (i) => { i[0].path = "../x"; }],
   ]) {
     test(`fails before any upload on ${name}`, async () => {

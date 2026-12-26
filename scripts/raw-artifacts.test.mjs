@@ -87,7 +87,7 @@ for (const job of ["build", "cleanup-build"]) {
   });
 }
 
-test("raw artifact upload accepts metadata outside inventory while still rejecting unlisted static files", async (t) => {
+test("raw artifact upload accepts metadata outside inventory and unlisted static files", async (t) => {
   const dir = repo(t), html = Buffer.from("html");
   const manifest = { items: [{ path: "index.html", mime: "text/html", bytes: html.length, sha256: createHash("sha256").update(html).digest("hex") }] };
   writeFileSync(join(dir, ".sitebrew/source-manifest.json"), JSON.stringify(manifest));
@@ -105,8 +105,8 @@ test("raw artifact upload accepts metadata outside inventory while still rejecti
   for (const [name, { body }] of Object.entries(artifacts)) assert.deepEqual(uploaded.get(`.sitebrew/${name}`), Buffer.from(body));
   uploaded.clear();
   writeFileSync(join(dir, "public/extra.txt"), "unlisted");
-  await assert.rejects(upload(), /files not listed.*extra.txt/);
-  assert.equal(uploaded.size, 0);
+  await upload();
+  assert.deepEqual(uploaded.get("extra.txt"), Buffer.from("unlisted"));
 });
 
 test("raw cleanup inventory includes both metadata files and generated marker with opt-in unset", (t) => {
