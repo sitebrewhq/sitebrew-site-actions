@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { uploadDirectoryToR2 } from "./upload-to-r2.mjs";
 import { runRawCanary } from "./raw-canary-check.mjs";
 
@@ -151,7 +151,7 @@ describe("uploader manifest", () => {
       mkdirSync(join(dir, ".sitebrew"));
       writeFileSync(join(dir, "favicon.ico"), ico);
       writeFileSync(join(dir, "index.html"), html);
-      for (const [k, v] of Object.entries(files)) writeFileSync(join(dir, k), v);
+      for (const [k, v] of Object.entries(files)) { mkdirSync(dirname(join(dir, k)), { recursive: true }); writeFileSync(join(dir, k), v); }
       if (manifest) writeFileSync(join(dir, ".sitebrew", "source-manifest.json"), JSON.stringify({ items }));
       const types = {}; let puts = 0;
       await uploadDirectoryToR2({
@@ -206,6 +206,33 @@ describe("uploader manifest", () => {
   test("manifest is ignored outside raw mode", async () => {
     const t = await run({ items: good(), rawStatic: false });
     assert.equal(t["favicon.ico"], "image/x-icon");
+  });
+  describe("per-path mime overrides", () => {
+    const ov = (p, v) => ({ [`.sitebrew/mime/${p}`]: v });
+    test("override only", async () => {
+      const t = await run({ manifest: false, files: { ...ov("favicon.ico", "image/png\n"), ...ov("a/b.bin", "x/y") , "a/b.bin": "z" } });
+      assert.equal(t["favicon.ico"], "image/png");
+      assert.equal(t["a/b.bin"], "x/y");
+    });
+    test("override beats legacy manifest; manifest still applies elsewhere", async () => {
+      const t = await run({ items: good(), files: ov("favicon.ico", "image/png") });
+      assert.equal(t["favicon.ico"], "image/png");
+      assert.equal(t["index.html"], "text/html");
+    });
+    test("override files are never uploaded", async () => {
+      const t = await run({ items: good(), files: ov("favicon.ico", "image/png") });
+      assert.ok(!Object.keys(t).some((k) => k.startsWith(".sitebrew/mime/")));
+    });
+    test("orphan override is ignored", async () => {
+      const t = await run({ manifest: false, files: ov("nope.bin", "image/png") });
+      assert.ok(!("nope.bin" in t));
+      assert.equal(t["favicon.ico"], "image/x-icon");
+    });
+    for (const [name, value] of [["empty", ""], ["blank line", "\n"], ["embedded newline", "a/b\nc/d"], ["embedded CR", "a/b\rc"]]) {
+      test(`invalid override (${name}) fails naming the path`, async () => {
+        await assert.rejects(run({ manifest: false, files: ov("favicon.ico", value) }), (e) => /\.sitebrew\/mime\/favicon\.ico/.test(e.message) && e.puts === 0);
+      });
+    }
   });
   for (const [name, mutate] of [
     ["invalid bytes", (i) => { i[0].bytes = -1; }],

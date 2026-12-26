@@ -134,6 +134,24 @@ export function parseSourceManifest(raw) {
   return items;
 }
 
+const MIME_OVERRIDE_DIR = ".sitebrew/mime/";
+
+/** Read `.sitebrew/mime/<path>` override files from the listed files. Returns Map of site path -> MIME. */
+export async function readMimeOverrides(directory, files) {
+  const overrides = new Map();
+  for (const file of files) {
+    if (!file.startsWith(MIME_OVERRIDE_DIR)) continue;
+    const path = file.slice(MIME_OVERRIDE_DIR.length);
+    if (!path || path.split("/").some((s) => s === ".." || s === "." || s === "")) {
+      throw new Error(`invalid MIME override ${file}: path escapes the repository`);
+    }
+    const raw = (await readFile(join(directory, file))).toString("utf8").replace(/\r?\n$/, "");
+    if (!raw.trim() || /[\r\n]/.test(raw)) throw new Error(`invalid MIME override ${file}: content must be one non-empty line`);
+    overrides.set(path, raw.trim());
+  }
+  return overrides;
+}
+
 export async function listFiles(directory) {
   async function walk(dir) {
     const entries = await readdir(dir, { withFileTypes: true });
@@ -419,6 +437,8 @@ export async function uploadDirectoryToR2({
     manifest = parseSourceManifest(await readFile(join(directory, SOURCE_MANIFEST)));
   }
 
+  const overrides = rawStatic ? await readMimeOverrides(directory, files) : new Map();
+
   // Raw mode: the internal manifest (source origin + full inventory) is only
   // verified, never published.
   // Only these platform artifacts are public in raw mode. The inventory
@@ -428,6 +448,7 @@ export async function uploadDirectoryToR2({
   // content batch and written after it (and before the marker).
   const rules = pathRules ? resolveRulesForDeploy({ siteDir: directory, ...pathRules }) : null;
   const toUpload = (rawStatic ? files.filter((f) => !f.startsWith(".sitebrew/") || publicArtifacts.has(f)) : files)
+    .filter((f) => !f.startsWith(MIME_OVERRIDE_DIR))
     .filter((f) => !rules || f !== PATH_RULES_ARTIFACT);
   await runWithConcurrency(toUpload.filter((path) => path !== BUILD_MARKER), UPLOAD_CONCURRENCY, async (path) => {
     const body = await readFile(join(directory, path));
@@ -436,7 +457,7 @@ export async function uploadDirectoryToR2({
     const response = await s3Request({
       url,
       body,
-      contentType: manifest?.get(path)?.mime ?? contentTypeFor(path),
+      contentType: overrides.get(path) ?? manifest?.get(path)?.mime ?? contentTypeFor(path),
       accessKeyId,
       secretAccessKey,
       sessionToken,
