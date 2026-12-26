@@ -126,10 +126,10 @@ export function parseSourceManifest(raw) {
       throw new Error(`source manifest has an invalid path: ${JSON.stringify(path)}`);
     }
     if (typeof mime !== "string" || !mime || /[\r\n]/.test(mime)) throw new Error(`source manifest has an invalid mime for ${path}`);
-    if (!Number.isSafeInteger(bytes) || bytes < 0) throw new Error(`source manifest has an invalid bytes for ${path}`);
-    if (typeof sha256 !== "string" || !/^[0-9a-f]{64}$/i.test(sha256)) throw new Error(`source manifest has an invalid sha256 for ${path}`);
+    if (bytes !== undefined && (!Number.isSafeInteger(bytes) || bytes < 0)) throw new Error(`source manifest has an invalid bytes for ${path}`);
+    if (sha256 !== undefined && (typeof sha256 !== "string" || !/^[0-9a-f]{64}$/i.test(sha256))) throw new Error(`source manifest has an invalid sha256 for ${path}`);
     if (items.has(path)) throw new Error(`source manifest lists ${path} twice`);
-    items.set(path, { mime, bytes, sha256: sha256.toLowerCase() });
+    items.set(path, { mime });
   }
   return items;
 }
@@ -412,21 +412,11 @@ export async function uploadDirectoryToR2({
     }
   }
 
-  // Raw static mode: the manifest (when present) fixes each file's MIME and
-  // must match bytes/sha256 exactly; any mismatch fails before upload begins.
+  // Raw static mode: the manifest (when present) is only a source of MIME
+  // types; unlisted files, missing files and byte/hash differences are fine.
   let manifest = null;
   if (rawStatic && files.includes(SOURCE_MANIFEST)) {
     manifest = parseSourceManifest(await readFile(join(directory, SOURCE_MANIFEST)));
-    // The manifest is the inventory: every published file except the
-    // platform's own `.sitebrew/*` must be listed.
-    const unlisted = files.filter((f) => !f.startsWith(".sitebrew/") && !manifest.has(f));
-    if (unlisted.length) throw new Error(`files not listed in the source manifest: ${unlisted.join(", ")}`);
-    for (const [path, item] of manifest) {
-      if (!files.includes(path)) throw new Error(`source manifest lists ${path} but it is missing from the site`);
-      const data = await readFile(join(directory, path));
-      if (data.length !== item.bytes) throw new Error(`${path}: expected ${item.bytes} bytes, found ${data.length}`);
-      if (hexHash(data) !== item.sha256) throw new Error(`${path}: sha256 does not match the source manifest`);
-    }
   }
 
   // Raw mode: the internal manifest (source origin + full inventory) is only
@@ -441,9 +431,6 @@ export async function uploadDirectoryToR2({
     .filter((f) => !rules || f !== PATH_RULES_ARTIFACT);
   await runWithConcurrency(toUpload.filter((path) => path !== BUILD_MARKER), UPLOAD_CONCURRENCY, async (path) => {
     const body = await readFile(join(directory, path));
-    if (manifest?.has(path) && (body.length !== manifest.get(path).bytes || hexHash(body) !== manifest.get(path).sha256)) {
-      throw new Error(`${path}: changed after manifest verification`);
-    }
     const key = `${prefix}${path}`;
     const url = `${endpoint}/${bucket}/${encodeUriPath(key)}`;
     const response = await s3Request({
