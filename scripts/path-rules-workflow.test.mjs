@@ -111,7 +111,7 @@ for (const name of ["build", "sitebrew"]) {
       const expectedMarker = marker ? expectedBuildMarker({ sourceCommit: deployCommit ?? sha, runId: String(n), runAttempt: "1" }) : undefined;
       if (marker) { mkdirSync(join(dir, "public/.sitebrew"), { recursive: true }); writeFileSync(join(dir, "public/.sitebrew/build.json"), expectedMarker); }
       await uploadDirectoryToR2({ directory: join(dir, "public"), accountId: "a", bucket: "b", prefix: "sites/p/", accessKeyId: "k", secretAccessKey: "s",
-        expectedMarker, fetchImpl: store.fetch, log: (l) => logs.push(l),
+        expectedMarker, fetchImpl: store.fetch, sleep: async () => {}, log: (l) => logs.push(l),
         pathRules: { handoff: readFileSync(join(dir, ".path-rules-handoff.json")), expectedCommit: deployCommit ?? sha } });
       return { logs, puts: store.puts };
     }
@@ -150,6 +150,6 @@ for (const name of ["build", "sitebrew"]) {
 
     await assert.rejects(deploy({ committed: first, failContent: true }), /index\.html answered 500/);
     assert.deepEqual(stored(), second, "failed content upload leaves the previous rules untouched");
-    assert.deepEqual(store.puts, ["sites/p/index.html"]);
+    assert.deepEqual(store.puts, Array(5).fill("sites/p/index.html"), "transient 500 is retried, then fails");
   });
 }
