@@ -256,3 +256,71 @@ test("uploadDirectoryToR2 runs uploads concurrently instead of one at a time", a
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+async function retryFixture(fn) {
+  const { mkdtemp, writeFile, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = await mkdtemp(join(tmpdir(), "r2-retry-"));
+  try {
+    await writeFile(join(dir, "a.txt"), "a");
+    const sleeps = [];
+    const logs = [];
+    const run = (fetchImpl) => uploadDirectoryToR2({
+      directory: dir, accountId: "acct", bucket: "b", prefix: "p/",
+      accessKeyId: "AKID", secretAccessKey: "SECRET",
+      fetchImpl, log: (m) => logs.push(m), sleep: async (ms) => { sleeps.push(ms); },
+    });
+    await fn({ run, sleeps, logs });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+const reply = (status, headers = {}) => ({
+  ok: status >= 200 && status < 300, status,
+  headers: new Headers(headers), text: async () => "", arrayBuffer: async () => new ArrayBuffer(0),
+});
+
+test("a 503 followed by 200 succeeds", () => retryFixture(async ({ run, sleeps }) => {
+  let puts = 0;
+  const result = await run(async (url, { method }) => {
+    if (method === "PUT") return reply(++puts === 1 ? 503 : 200);
+    return reply(200);
+  });
+  assert.equal(result.uploaded, 1);
+  assert.equal(puts, 2);
+  assert.equal(sleeps.length, 1);
+}));
+
+test("429 with Retry-After waits at least that long", () => retryFixture(async ({ run, sleeps }) => {
+  let puts = 0;
+  await run(async (url, { method }) => (method === "PUT" && ++puts === 1 ? reply(429, { "retry-after": "2" }) : reply(200)));
+  assert.ok(sleeps[0] >= 2000);
+}));
+
+test("network errors are retried", () => retryFixture(async ({ run }) => {
+  let puts = 0;
+  await run(async (url, { method }) => {
+    if (method === "PUT" && ++puts === 1) throw new Error("ECONNRESET");
+    return reply(200);
+  });
+  assert.equal(puts, 2);
+}));
+
+test("persistent 500 fails after bounded attempts and logs path/status/attempts", () => retryFixture(async ({ run, sleeps, logs }) => {
+  let puts = 0;
+  await assert.rejects(run(async (url, { method }) => (method === "PUT" ? (puts++, reply(500)) : reply(200))), /p\/a\.txt answered 500/);
+  assert.equal(puts, 5);
+  assert.ok(sleeps.reduce((a, b) => a + b, 0) <= 20000 * 4);
+  assert.ok(logs.some((m) => /giving up on PUT .*p\/a\.txt: status 500 after 5 attempts/.test(m)));
+}));
+
+for (const status of [400, 403, 404]) {
+  test(`${status} is not retried`, () => retryFixture(async ({ run, sleeps }) => {
+    let puts = 0;
+    await assert.rejects(run(async (url, { method }) => (method === "PUT" ? (puts++, reply(status)) : reply(200))), new RegExp(`answered ${status}`));
+    assert.equal(puts, 1);
+    assert.equal(sleeps.length, 0);
+  }));
+}

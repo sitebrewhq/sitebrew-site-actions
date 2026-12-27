@@ -21,6 +21,7 @@ import { createHash, createHmac } from "node:crypto";
 import { errorAnnotation } from "./error-annotation.mjs";
 import { lstat, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { extname, join, relative } from "node:path";
+import { retryingFetch } from "./retry-fetch.mjs";
 import { PATH_RULES_ARTIFACT, resolveRulesForDeploy } from "./path-rules.mjs";
 
 const REGION = "auto";
@@ -418,9 +419,12 @@ export async function uploadDirectoryToR2({
   expectedMarker,
   rawStatic = false,
   pathRules,
-  fetchImpl = fetch,
+  fetchImpl: rawFetch = fetch,
   log = console.log,
+  sleep,
+  retry = {},
 }) {
+  const fetchImpl = retryingFetch(rawFetch, { sleep, log, ...retry });
   const endpoint = `https://${accountId}.r2.cloudflarestorage.com`;
   const files = await listFiles(directory);
 
