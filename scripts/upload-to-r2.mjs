@@ -451,6 +451,24 @@ export async function uploadDirectoryToR2({
   // With `pathRules` the rules document is validated up front, kept out of the
   // content batch and written after it (and before the marker).
   const rules = pathRules ? resolveRulesForDeploy({ siteDir: directory, ...pathRules }) : null;
+  const candidate = expectedMarker && JSON.parse(expectedMarker).runId !== undefined ? JSON.parse(expectedMarker) : null;
+  // Order guard: an older run must not put old files over a newer completed
+  // deploy, so skip every write when the stored marker is same or newer.
+  if (candidate) {
+    const current = await s3Request({
+      url: `${endpoint}/${bucket}/${encodeUriPath(`${prefix}${BUILD_MARKER}`)}`, method: "GET", body: Buffer.alloc(0),
+      extraHeaders: IDENTITY_ENCODING, fetchImpl, accessKeyId, secretAccessKey, sessionToken,
+    });
+    if (current.ok) {
+      const existing = JSON.parse(await current.text());
+      if ((existing.runId !== undefined || existing.runAttempt !== undefined) && compareRuns(candidate, existing) <= 0) {
+        log("deploy skipped: a same or newer run already completed; live content kept (success)");
+        return { uploaded: 0 };
+      }
+    } else if (current.status !== 404) {
+      throw new Error(`reading build marker answered ${current.status}`);
+    }
+  }
   const toUpload = (rawStatic ? files.filter((f) => !f.startsWith(".sitebrew/") || publicArtifacts.has(f)) : files)
     .filter((f) => !f.startsWith(MIME_OVERRIDE_DIR))
     .filter((f) => !rules || f !== PATH_RULES_ARTIFACT);
@@ -479,7 +497,7 @@ export async function uploadDirectoryToR2({
   await purgeStale({
     endpoint, bucket, prefix, log, fetchImpl, accessKeyId, secretAccessKey, sessionToken,
     keep: new Set(toUpload.map((path) => `${prefix}${path}`)),
-    candidate: expectedMarker && JSON.parse(expectedMarker).runId !== undefined ? JSON.parse(expectedMarker) : null,
+    candidate,
   });
 
   if (rules) {
