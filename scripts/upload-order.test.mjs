@@ -105,9 +105,9 @@ test("failed upload waits for remaining workers and never publishes a marker", a
 test("older run finishing after newer preserves completed marker", async (t) => {
   const s3 = new S3(), old = await fixture(t, "10"), recent = await fixture(t, "11");
   await recent.upload(s3);
-  assert.equal((await old.upload(s3)).uploaded, 12);
+  assert.equal((await old.upload(s3)).uploaded, 0);
   assert.equal(s3.marker().runId, "11");
-  assert.match(old.logs.join("\n"), /newer completed run kept/);
+  assert.match(old.logs.join("\n"), /deploy skipped/);
 });
 
 for (const initial of [false, true]) {
@@ -211,7 +211,7 @@ test("real CLI exits nonzero on file failure and zero when its marker loses a 41
       globalThis.fetch = async (url, init) => {
         if (url.includes("list-type")) return new Response("<ListBucketResult/>");
         if (init.method === "GET") {
-          if (++reads <= 2) return new Response(null, { status: 404 });
+          if (++reads <= 3) return new Response(null, { status: 404 });
           return new Response(JSON.stringify({ runId: "11", runAttempt: "1" }), { headers: { etag: '"newer"' } });
         }
         if (url.endsWith("/build.json")) {
@@ -323,4 +323,15 @@ test("listing is scoped to the prefix, paginated and sees XML-escaped keys", asy
   await (await site(t, { "a.txt": "a" }, "10"))(s3);
   assert.deepEqual(seen, ["p/", "p/"]);
   assert.deepEqual(s3.puts.filter((p) => p.method === "DELETE").map((p) => p.path).sort(), ["/b/p/a%26b.txt", "/b/p/z.txt"]);
+});
+
+test("older run uploading after a newer run does not change live content", async (t) => {
+  const s3 = new S3(), old = await fixture(t, "10"), recent = await fixture(t, "11");
+  await recent.upload(s3);
+  const before = new Map([...s3.objects].map(([k, v]) => [k, v.body.toString()]));
+  s3.puts.length = 0;
+  await old.upload(s3);
+  assert.deepEqual(s3.puts, []);
+  assert.deepEqual(new Map([...s3.objects].map(([k, v]) => [k, v.body.toString()])), before);
+  assert.equal(s3.objects.get("/b/p/0.txt").body.toString(), "11");
 });
