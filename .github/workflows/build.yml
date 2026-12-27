@@ -454,6 +454,14 @@ jobs:
   deploy:
     needs: build
     runs-on: [self-hosted, linux, x64, railway]
+    # Live deploys (push to main) of one repository run one at a time, in
+    # queue order, so an older run can never upload over a newer one. No
+    # `cancel-in-progress`: a running upload is never cancelled halfway; GitHub
+    # only replaces a *waiting* run by a newer one, which builds a newer commit
+    # that contains it. Previews get a per-PR group, so they stay parallel.
+    concurrency:
+      group: sitebrew-deploy-${{ github.repository }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'live' }}
+      cancel-in-progress: false
     permissions:
       contents: read
       # The one thing this job needs that the build job must not have:

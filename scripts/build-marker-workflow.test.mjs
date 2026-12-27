@@ -114,3 +114,15 @@ for (const name of ["build", "sitebrew"]) {
     }
   }
 }
+
+for (const name of ["build", "sitebrew"]) {
+  test(`${name}: deploy serialises live deploys per repository, previews per PR, never cancelling`, () => {
+    const workflow = parse(readFileSync(join(root, ".github/workflows", `${name}.yml`), "utf8"));
+    const c = workflow.jobs.deploy.concurrency;
+    assert.equal(c["cancel-in-progress"], false);
+    assert.match(c.group, /github\.repository/);
+    assert.match(c.group, /github\.event\.pull_request\.number/);
+    assert.match(c.group, /'live'/);
+    assert.equal(workflow.concurrency, undefined);
+  });
+}
